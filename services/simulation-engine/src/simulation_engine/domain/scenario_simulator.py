@@ -11,6 +11,7 @@ from simulation_engine.domain.generation_ms4 import (
     load_installed_capacities,
 )
 from simulation_engine.domain.storage_costs_service import get_cost_record_for_year
+from simulation_engine.domain.generation_costs_service import calculate_generation_economics
 
 SCENARIOS_DIR = DATA_DIR / "04-scenarios"
 
@@ -344,6 +345,21 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
     opex_bn = (bat_opex + phs_opex + ptg_opex + cav_opex + gud_opex) / 1e9
     total_cost_bn = capex_bn + opex_bn
 
+    # 5b. Erzeugungskosten (CAPEX auf Netto-Zubau, Annuitaeten, fixe/variable OPEX & Brennstoff)
+    annual_gen_mwh = {
+        "pv": float(np.sum(gen_pv)),
+        "wind_onshore": float(np.sum(gen_won)),
+        "wind_offshore": float(np.sum(gen_woff)),
+        "biomass": float(np.sum(gen_df["biomass_mwh"].to_numpy())),
+        "hydro": float(np.sum(gen_df["hydro_mwh"].to_numpy())),
+        "other_ee": float(np.sum(gen_df["other_ee_mwh"].to_numpy())),
+    }
+    gen_econ = calculate_generation_economics(
+        target_year=p.target_year,
+        target_capacities_mw=p_neu_mw,
+        annual_generation_mwh=annual_gen_mwh,
+    )
+
     total_actual_mwh = float(np.sum(demand))
     ee_share_pct = max(0.0, min(100.0, ((total_actual_mwh - unserved) / max(1.0, total_actual_mwh)) * 100.0))
     lol_hours = lol_q * dt
@@ -368,6 +384,8 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
         "opex_bn": round(opex_bn, 2),
         "total_cost_bn": round(total_cost_bn, 2),
         "cost_eur_per_mwh": round(cost_per_mwh, 1),
+        "generation_economics": gen_econ,
+        "system_total_cost_bn": round(total_cost_bn + gen_econ["generation_total_cost_bn"], 2),
         "generation_split_twh": {
             "pv": round(float(np.sum(gen_pv)) / 1e6, 1),
             "wind_onshore": round(float(np.sum(gen_won)) / 1e6, 1),

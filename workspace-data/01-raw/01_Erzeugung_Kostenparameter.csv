@@ -1,0 +1,7 @@
+Technologie;CAPEX_EUR_pro_kW;Fixe_OPEX_EUR_pro_kW_a;Variable_OPEX_EUR_pro_MWh;Nutzungsdauer_a;WACC_real;Gueltig_ab_Zieljahr;Gueltig_bis_Zieljahr
+Photovoltaik;675;9;0;30;0.035;2030;2045
+Wind Onshore;950;25;0;25;0.039;2030;2045
+Wind Offshore;1490;47;0;25;0.06;2030;2045
+Biomasse;2200;35;4;25;0.042;2030;2045
+Wasserkraft;2500;22;0;;;2030;2045
+Sonstige EE;;0;3;;;2030;2045
