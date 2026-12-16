@@ -1,0 +1,19 @@
+BLAUBEERKUCHEN | EV-Modell 2030 / 2045;Anwendung und Modellgrenzen;;Auswertung bis Zeile;Automatik
+1. Quellen;"EV_Studienvergleich enthält die vom Nutzer gelieferten Studienpaare; keine erneute Originalquellenprüfung. 2.400 kWh/BEV/a als netzseitige Referenzannahme.";;35137;"5 = Vorschau; 35137 = Jahresraster."
+2. Parameter;EV_Parameter: Anteil Min/Mittel/Max, 30 % Flexibilität, 15 min, Verschiebung 18–21 Uhr um 3 h. Blaue Zellen = änderbare Eingaben.;;Hinweis;Wechselt automatisch beim Einfügen weiterer Daten.
+3. Ausgangsdaten 2030;Modell_2030: aus deiner bestehenden Hochrechnung X2:BD35137 (falls Layout wie geliefert) nur Werte in A2:AG35137 einfügen. Nicht die Überschriften ersetzen.;;;
+4. Ausgangsdaten 2045;Modell_2045: ebenso die 2045-Werte in A2:AG35137 einfügen. Reihenfolge pro Basisjahr MAX, MIN, MITTEL.;;;
+5. Beispielwerte;In beiden Modellblättern sind nur die ersten vier Intervalle aus den gelieferten Rohwerten × Faktoren nachgerechnet (Rundungsabweichungen möglich). Vor vollständiger Eingabe keine Jahresergebnisse.;;;
+6. Formeln nach unten;Pro Modellblatt Namensfeld: AH2:GP35137 eingeben, Enter, Strg+D (Fill Down). Die gesamte Formelzeile ist vorbereitet. Excel kann bei rund 11,6 Mio. Formeln viel Arbeitsspeicher benötigen.;;;
+Alternative Excel 365;"Statt Strg+D können die im Chat bereitgestellten dynamischen Matrixformeln eingesetzt werden. Dazu nur AH2:GP5 (vorhandene Beispielformeln) bzw. alle Ausgabezellen AH2:GP35137 leeren; Formelzeile aus Chat in AH2 einfügen.";;;
+7. Zeilenanzahl;"Nichtschaltjahr: 35040 Werte (Zeilen 2–35041); 2016, 2020, 2024: 35136 (Zeilen 2–35137). Überzählige Werte leer lassen, keine Nullen als Platzhalter. Die Auswertung schaltet automatisch auf das Jahresraster um, sobald Eingabedaten in Zeile 6 stehen.";;;
+8. Zeitachse;Jede Reihe muss mit 00:00 am 01.01. des Basisjahres beginnen, lückenlos und einheitlich 15-minütig (konstante Zeitbasis). Die Fenster beziehen sich auf 96 Intervalle pro Modelltag, nicht auf Sommerzeitwechsel.;;;
+9. Ergebnis;"Auswertung: 66 Szenarien; Jahresenergie, EV, Rest, flexibel/unflexibel, tatsächlich verschobene Energie, Peak vorher/nachher, Änderungen und Kontrolle. Leere Ergebnisfelder = noch nicht berechenbar.";;;
+10. Referenzlastspitzen;Die angegebenen Referenzwerte Mittel stammen aus Nutzerangaben. Min/Max werden anhand der Zielenergieverhältnisse daraus berechnet. Keine Messung nach Verschiebung ohne vollständige Daten.;;;
+11. Definition;EV = batterieelektrische Pkw (BEV), keine PHEV/FCEV. EV wird aus dem bestehenden Gesamtverbrauch herausgerechnet, nicht addiert.;;;
+12. Modellannahme;"Nettostromverbrauch (Studien) wird als Ziel für skalierte SMARD-Netzlast genutzt; Bilanzgrenzen sind nicht abschließend harmonisiert. EV-Last folgt zunächst proportional der Netzlast.";;;
+13. Lastverschiebung;Flexibler EV-Anteil im Quellfenster wird vollständig in ein gleich langes späteres Fenster desselben Tages verschoben. Keine Verluste, keine Ladeleistungsgrenze, keine V2G-Rückspeisung.;;;
+14. Bewertung;"Negative Peak-Änderung = Reduktion, positive = Anstieg. Verschiebung garantiert keine Peak-Reduktion; echte Erzeugungssteuerung erfordert Erzeugungszeitreihen und weitere Grenzen.";;;
+15. Prüftoleranzen;"Jahresziel: ±0,01 TWh; Referenzpeak: ±0,01 GW; Energieerhaltung: ±0,1 MWh; Teilbilanzen: ±0,000001 TWh. Diese Toleranzen sind Modellentscheidungen.";;;
+16. Test;"Test_Lastverschiebung: vollständiger synthetischer Modelltag. Nur zur Prüfung der Logik; keine Prognose oder echte Messdaten.";;;
+17. Export;CSV je Zeitreihe mit Basisjahr, Zieljahr, Szenario, Zeitstempel, Gesamt, EV, Rest, flexibel, unflexibel, Gesamt nach Verschiebung. Zeitstempel aus Originaldaten ergänzen.;;;

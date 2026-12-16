@@ -1,5 +1,6 @@
 import json
 import math
+import threading
 import numpy as np
 import polars as pl
 from pydantic import BaseModel
@@ -52,14 +53,18 @@ class ScenarioInput(BaseModel):
     wacc_pct: float = 6.0
 
 
+# ---------------------------------------------------------------------------
+# VORLAGEN: Hier Namen und Werte anpassen. Änderungen werden beim nächsten
+# Engine-Start (npm run dev) automatisch in die Datenbank übernommen.
+# ---------------------------------------------------------------------------
 DEFAULT_PRESETS: list[ScenarioInput] = [
     ScenarioInput(
-        scenario_id="bmwk-2030",
-        name="2030 — BMWK / EEG Zielpfad",
+        scenario_id="test-szenario-2",
+        name="Test Szenario 2",
         target_year=2030,
         weather_year=2023,
         is_preset=True,
-        justification="EEG-Ausbaupfad 2030 mit Speicherkosten aus costs_2030_software_speicher.csv.",
+        justification="Test Szenario 2",
         base_demand_twh=510.0,
         ev_millions=14.0,
         heat_pumps_millions=6.0,
@@ -76,12 +81,12 @@ DEFAULT_PRESETS: list[ScenarioInput] = [
         reserve_gw=65.0,
     ),
     ScenarioInput(
-        scenario_id="agora-2030",
-        name="2030 — Agora Referenz (Big 5)",
+        scenario_id="test-szenario-1",
+        name="Test Szenario 1",
         target_year=2030,
         weather_year=2023,
         is_preset=True,
-        justification="Agora-Referenz 2030 mit Speicherkosten aus costs_2030_software_speicher.csv.",
+        justification="Test Szenario 1",
         base_demand_twh=505.0,
         ev_millions=12.0,
         heat_pumps_millions=5.0,
@@ -98,12 +103,12 @@ DEFAULT_PRESETS: list[ScenarioInput] = [
         reserve_gw=55.0,
     ),
     ScenarioInput(
-        scenario_id="klimaneutral-2045",
-        name="2045 — Klimaneutralität (100 % Pfad)",
+        scenario_id="test-szenario-3",
+        name="Test Szenario 3",
         target_year=2045,
         weather_year=2023,
         is_preset=True,
-        justification="Klimaneutralitätspfad 2045 mit Speicherkosten aus costs_2045_software_speicher.csv.",
+        justification="Test Szenario 3",
         base_demand_twh=530.0,
         ev_millions=36.0,
         heat_pumps_millions=14.5,
@@ -407,12 +412,35 @@ def save_and_run_scenario(params: ScenarioInput) -> dict:
     return record
 
 
+# Merker: Vorlagen werden genau EINMAL pro Engine-Start mit DEFAULT_PRESETS abgeglichen
+_PRESETS_SYNCED = False
+_PRESETS_LOCK = threading.Lock()
+
+
 def ensure_default_scenarios() -> None:
-    with get_db() as con:
-        cnt = con.execute("SELECT COUNT(*) FROM scenarios").fetchone()[0]
-    if cnt == 0:
+    """Löscht beim ersten Aufruf nach dem Engine-Start alle alten Vorlagen (is_preset = TRUE)
+    aus DuckDB und 04-scenarios/ und baut sie neu aus DEFAULT_PRESETS auf.
+    Eigene Szenarien (is_preset = FALSE) bleiben unangetastet."""
+    global _PRESETS_SYNCED
+    if _PRESETS_SYNCED:
+        return
+    with _PRESETS_LOCK:
+        if _PRESETS_SYNCED:
+            return
+
+        with get_db() as con:
+            old_ids = [r[0] for r in con.execute("SELECT scenario_id FROM scenarios WHERE is_preset = TRUE").fetchall()]
+            con.execute("DELETE FROM scenarios WHERE is_preset = TRUE")
+
+        for sid in old_ids:
+            snap = SCENARIOS_DIR / (sid + ".json")
+            if snap.exists():
+                snap.unlink()
+
         for preset in DEFAULT_PRESETS:
             save_and_run_scenario(preset)
+
+        _PRESETS_SYNCED = True
 
 
 def list_all_scenarios() -> list[dict]:

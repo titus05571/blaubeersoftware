@@ -50,9 +50,9 @@ const STUDY_TECHS: readonly { key: "pv" | "wind_onshore" | "wind_offshore"; labe
 ];
 
 const TECH_ROWS: readonly { key: keyof TechMap; label: string; hint: string; inStudienziele: boolean }[] = [
-  { key: "pv", label: "Photovoltaik (PV)", hint: "~900 h", inStudienziele: true },
-  { key: "wind_onshore", label: "Wind Onshore", hint: "~2.100 h", inStudienziele: true },
-  { key: "wind_offshore", label: "Wind Offshore", hint: "~3.500 h", inStudienziele: true },
+  { key: "pv", label: "Photovoltaik (PV)", hint: "", inStudienziele: true },
+  { key: "wind_onshore", label: "Wind Onshore", hint: "", inStudienziele: true },
+  { key: "wind_offshore", label: "Wind Offshore", hint: "", inStudienziele: true },
   { key: "biomass", label: "Biomasse (Basis 2025)", hint: "SF = 1", inStudienziele: false },
   { key: "hydro", label: "Wasserkraft (Basis 2025)", hint: "SF = 1", inStudienziele: false },
   { key: "other_ee", label: "Sonstige EE (Basis 2025)", hint: "SF = 1", inStudienziele: false },
@@ -351,9 +351,10 @@ export default function ErzeugungView({
                     <td style={{ padding: 4, color: "#2563eb", fontWeight: 700 }}>{de(sf, 3)}×</td>
                     <td style={{ padding: 4, fontWeight: 600 }}>{de(eTwh)} TWh</td>
                     <td style={{ padding: 4 }}>
-                      <strong>{de(vlh, 0)} h</strong>{" "}
-                      <span style={{ color: "#94a3b8", fontSize: 10.5 }}>({t.hint})</span>
+                      <strong>{de(vlh, 0)} h</strong>
+                      {t.hint ? <span style={{ color: "#94a3b8", fontSize: 10.5 }}> ({t.hint})</span> : null}
                     </td>
+
                   </tr>
                 );
               })}
@@ -466,12 +467,14 @@ export default function ErzeugungView({
       <Ms4InteractiveChart
         engineUrl={engineUrl}
         scenarioName={sp.name}
+        targetYear={sp.target_year}
         weatherYear={data.active_weather_year}
         pvRatio={pvRatio}
         windOnRatio={windOnRatio}
         windOffRatio={windOffRatio}
         onExtremesComputed={handleExtremes}
       />
+
     </div>
   );
 }

@@ -31,16 +31,13 @@ type UnpackedYear = {
   maxGw: number;
 };
 
+function isLeapYear(yr: number): boolean {
+  return (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0;
+}
+
 function buildPrefix(arr: Float64Array): Float64Array {
   const out = new Float64Array(arr.length + 1);
   for (let i = 0; i < arr.length; i += 1) out[i + 1] = out[i] + arr[i];
-  return out;
-}
-
-function scaleArray(src: Float64Array, factor: number): Float64Array {
-  if (Math.abs(factor - 1) < 1e-6) return src;
-  const out = new Float64Array(src.length);
-  for (let i = 0; i < src.length; i += 1) out[i] = src[i] * factor;
   return out;
 }
 
@@ -61,6 +58,7 @@ function drawRoundedRect(ctx: CanvasRenderingContext2D, w: number, h: number, r:
 export default function Ms4InteractiveChart({
   engineUrl,
   scenarioName,
+  targetYear = 2030,
   weatherYear,
   pvRatio,
   windOnRatio,
@@ -69,6 +67,7 @@ export default function Ms4InteractiveChart({
 }: {
   engineUrl: string;
   scenarioName: string;
+  targetYear?: number;
   weatherYear: number;
   pvRatio: number;
   windOnRatio: number;
@@ -84,7 +83,6 @@ export default function Ms4InteractiveChart({
   const [mode, setMode] = useState<"stacked" | "line">("stacked");
   const [isZoomed, setIsZoomed] = useState(false);
 
-  // Basis-Zeitreihe fuer das gewaehlte Wetterjahr laden (immer ueber Referenz mittel_2030)
   useEffect(() => {
     let cancelled = false;
     const url = engineUrl + "/ms4/binary?scenario_id=mittel_2030&weather_year=" + String(weatherYear);
@@ -101,32 +99,71 @@ export default function Ms4InteractiveChart({
     };
   }, [engineUrl, weatherYear]);
 
-  // Exakt auf die Leistungen (PV, Wind Onshore, Wind Offshore) des aktiven Szenarios skalieren!
+  // Projiziert alle Zeitstempel exakt auf das gewaehlte Zieljahr (z.B. 01.01.30 - 31.12.30)!
   const series = useMemo<UnpackedYear | null>(() => {
     if (!buffer || buffer.byteLength < 56) return null;
-    const count = Math.floor(buffer.byteLength / 56);
-    const f64 = count * 8;
+    const rawCount = Math.floor(buffer.byteLength / 56);
+    const f64 = rawCount * 8;
 
-    const times = new Float64Array(buffer, 0 * f64, count);
-    const ends = new Float64Array(buffer, 1 * f64, count);
-    const bioGw = new Float64Array(buffer, 2 * f64, count);
-    const hydroGw = new Float64Array(buffer, 3 * f64, count);
-    const woffGw = scaleArray(new Float64Array(buffer, 4 * f64, count), windOffRatio);
-    const wonGw = scaleArray(new Float64Array(buffer, 5 * f64, count), windOnRatio);
-    const pvGw = scaleArray(new Float64Array(buffer, 6 * f64, count), pvRatio);
+    const rawTimes = new Float64Array(buffer, 0 * f64, rawCount);
+    const rawBio = new Float64Array(buffer, 2 * f64, rawCount);
+    const rawHydro = new Float64Array(buffer, 3 * f64, rawCount);
+    const rawWoff = new Float64Array(buffer, 4 * f64, rawCount);
+    const rawWon = new Float64Array(buffer, 5 * f64, rawCount);
+    const rawPv = new Float64Array(buffer, 6 * f64, rawCount);
 
-    const carriersGw = [bioGw, hydroGw, woffGw, wonGw, pvGw];
+    const targetIsLeap = isLeapYear(targetYear);
+    const validIdx: number[] = [];
+    for (let i = 0; i < rawCount; i += 1) {
+      const d = new Date(rawTimes[i]);
+      // Falls Wetterjahr ein Schaltjahr (29.02.) war, das Zieljahr (z.B. 2030) aber nicht -> 29.02. ueberspringen
+      if (!targetIsLeap && d.getUTCMonth() === 1 && d.getUTCDate() === 29) continue;
+      validIdx.push(i);
+    }
+
+    const count = validIdx.length;
+    const times = new Float64Array(count);
+    const ends = new Float64Array(count);
+    const bioGw = new Float64Array(count);
+    const hydroGw = new Float64Array(count);
+    const woffGw = new Float64Array(count);
+    const wonGw = new Float64Array(count);
+    const pvGw = new Float64Array(count);
     const totalGw = new Float64Array(count);
+
     let minVal = Infinity;
     let peakVal = 0;
+    let prevMs = -Infinity;
 
-    for (let i = 0; i < count; i += 1) {
-      const sum = bioGw[i] + hydroGw[i] + woffGw[i] + wonGw[i] + pvGw[i];
-      totalGw[i] = sum;
+    for (let k = 0; k < count; k += 1) {
+      const idx = validIdx[k];
+      const d = new Date(rawTimes[idx]);
+      let projMs = Date.UTC(
+        targetYear,
+        d.getUTCMonth(),
+        d.getUTCDate(),
+        d.getUTCHours(),
+        d.getUTCMinutes(),
+        0
+      );
+      if (projMs <= prevMs) projMs = prevMs + 900_000;
+      prevMs = projMs;
+
+      times[k] = projMs;
+      ends[k] = projMs + 900_000;
+      bioGw[k] = rawBio[idx];
+      hydroGw[k] = rawHydro[idx];
+      woffGw[k] = rawWoff[idx] * windOffRatio;
+      wonGw[k] = rawWon[idx] * windOnRatio;
+      pvGw[k] = rawPv[idx] * pvRatio;
+
+      const sum = bioGw[k] + hydroGw[k] + woffGw[k] + wonGw[k] + pvGw[k];
+      totalGw[k] = sum;
       if (sum < minVal) minVal = sum;
       if (sum > peakVal) peakVal = sum;
     }
 
+    const carriersGw = [bioGw, hydroGw, woffGw, wonGw, pvGw];
     const maxGw = Math.max(25, Math.ceil(peakVal / 25) * 25);
     return {
       count,
@@ -139,7 +176,7 @@ export default function Ms4InteractiveChart({
       peakGw: peakVal,
       maxGw,
     };
-  }, [buffer, pvRatio, windOnRatio, windOffRatio]);
+  }, [buffer, targetYear, pvRatio, windOnRatio, windOffRatio]);
 
   useEffect(() => {
     if (series && onExtremesComputed) {
@@ -469,7 +506,7 @@ export default function Ms4InteractiveChart({
       const pw = Math.max(1, Math.round(cssWidth * dpr));
       const ph = Math.max(1, Math.round(cssHeight * dpr));
 
-      right = cssWidth - 16;
+      right = cssWidth - 28;
       bottom = cssHeight - 26;
       plotWidth = Math.max(1, right - left);
       plotHeight = Math.max(1, bottom - top);
@@ -516,7 +553,7 @@ export default function Ms4InteractiveChart({
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 6, flexShrink: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
           <strong style={{ fontSize: 13 }}>
-            15-Min-Erzeugungsverlauf ({scenarioName} • Wetterbasis {weatherYear})
+            15-Min-Erzeugungsverlauf {targetYear} ({scenarioName} • Wetterbasis {weatherYear})
           </strong>
           <div style={{ display: "flex", gap: 10, fontSize: 11.5, color: "#475569" }}>
             {CARRIERS.map((c) => (
