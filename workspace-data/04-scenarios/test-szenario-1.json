@@ -33,7 +33,18 @@
     "dsm_share_pct": 30.0,
     "dsm_window_hours": 24.0,
     "dsm_rebound_factor": 1.0,
-    "wacc_pct": 6.0
+    "wacc_pct": 6.0,
+    "h2_import_price_eur_mwh": null,
+    "dsm_max_power_gw": null,
+    "net_import_max_gw": null,
+    "import_price_eur_mwh": null,
+    "auto_size_backup_ocgt": null,
+    "backup_gas_price_eur_mwh_th": null,
+    "co2_price_eur_per_ton": null,
+    "verbrauch_szenario": null,
+    "verbrauch_basisjahr": null,
+    "verbrauch_ev_anteil": null,
+    "verbrauch_flex_anteil": null
   },
   "result": {
     "total_demand_twh": 596.7,

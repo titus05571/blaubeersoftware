@@ -1,3 +1,4 @@
+import { H2 } from "@blueprintjs/core";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import * as d3 from "d3";
 import ScenarioBadge from "../../components/layout/ScenarioBadge";
@@ -98,13 +99,15 @@ export default function DunkelflauteView({
   useEffect(() => {
     if (!refCaps || validYears.length === 0) return;
     let cancelled = false;
-    const effWy = validYears.includes(weatherYear) ? weatherYear : validYears[validYears.length - 1] ?? 2023;
-    const cached = weatherCacheRef.current[effWy];
+    const effectiveWeatherYear = validYears.includes(weatherYear)
+      ? weatherYear
+      : validYears[validYears.length - 1] ?? 2023;
+    const cached = weatherCacheRef.current[effectiveWeatherYear];
     if (cached) {
       setGenSeries(cached);
       return;
     }
-    fetchRealWeatherYearSeries(engineUrl, effWy, refCaps)
+    fetchRealWeatherYearSeries(engineUrl, effectiveWeatherYear, refCaps)
       .then((s) => {
         if (cancelled) return;
         weatherCacheRef.current[s.weatherYear] = s;
@@ -452,7 +455,7 @@ export default function DunkelflauteView({
 
   if (errorMsg) return <div style={{ padding: 24, color: "#dc2626", fontWeight: 600 }}>Datenfehler: {errorMsg}</div>;
   if (!activeScen) return <div style={{ padding: 24 }}><ScenarioBadge scenario={activeScen} onEditInStudio={onEditInStudio} /></div>;
-  if (!catalog || !sim || !params || !activeCostRec || !genSeries) return <div style={{ padding: 24 }}>Lade Original-CSVs (Kosten, Netzlast &amp; SMARD) …</div>;
+  if (!catalog || !sim || !params || !activeCostRec || !genSeries) return <div style={{ padding: 24 }}>Lade Speicher, Flexibilisierung & Dunkelflaute …</div>;
 
   const goal = sim.usableEeSharePct >= 79.95;
   const h2Deficit = sim.h2NetImportTwh > 0.05;
@@ -490,7 +493,7 @@ export default function DunkelflauteView({
     <div style={{ padding: "12px 20px", height: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 9, fontFamily: FONT, color: "#0f172a", overflow: "hidden" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, flexShrink: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <h2 style={{ margin: 0, fontSize: 17 }}>Speicher, Flexibilisierung &amp; Dunkelflaute</h2>
+          <H2 style={{ margin: 0, fontSize: 17 }}>Speicher, Flexibilisierung &amp; Dunkelflaute</H2>
           <ScenarioBadge scenario={activeScen} onEditInStudio={onEditInStudio} />
         </div>
 

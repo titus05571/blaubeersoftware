@@ -1,12 +1,14 @@
 import argparse
 from contextlib import asynccontextmanager
+from pathlib import Path
+
 import numpy as np
 import polars as pl
 import uvicorn
-from fastapi import FastAPI, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from simulation_engine.config import RAW_DIR, SMARD_PARQUET_PATH
+from simulation_engine.config import PROCESSED_DIR, RAW_DIR, SMARD_PARQUET_PATH
 from simulation_engine.database.db_manager import get_db, init_database
 from simulation_engine.domain.generation_ms4 import (
     evaluate_ms4_scenario,
@@ -27,9 +29,33 @@ from simulation_engine.domain.storage_costs_service import (
     load_all_storage_cost_years,
     update_battery_csv_mix,
 )
+from simulation_engine.domain.verbrauch_service import router as verbrauch_router
+from simulation_engine.ingestion.raw_parquet import ensure_raw_parquet_cache
 from simulation_engine.ingestion.smard_pipeline import run_smard_ingestion
 
 REQUIRED_PARQUET_COLS = {"start_ms", "end_ms", "nuclear_filled", "generation_total_mwh", "consumption_mwh"}
+FALLBACK_INGESTION_MARKER = PROCESSED_DIR / "fallback-ingestion-v1"
+
+# Parameter-/Kostentabellen des Arbeitspakets Erzeugungskosten sind KEINE Zeitreihen
+NON_TIMESERIES_PREFIXES = (
+    "01_erzeugung_",
+    "02_erzeugung_",
+    "03_erzeugung_",
+    "04_erzeugung_",
+    "05_erzeugung_",
+    "06_erzeugung_",
+)
+
+
+def _is_timeseries_source(path: Path) -> bool:
+    name = path.name.lower()
+    if name.startswith(NON_TIMESERIES_PREFIXES):
+        return False
+    return (
+        "smard_erzeugung" in name
+        or "smard_verbrauch" in name
+        or ("erzeugung" in name and not any(part in name for part in ("studien", "installiert", "leistung")))
+    )
 
 
 def _parquet_is_up_to_date() -> bool:
@@ -39,11 +65,29 @@ def _parquet_is_up_to_date() -> bool:
     return REQUIRED_PARQUET_COLS.issubset(schema_cols)
 
 
+def _http_422(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=422, detail=f"{type(exc).__name__}: {exc}")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    init_database()
-    if not _parquet_is_up_to_date():
-        run_smard_ingestion()
+    cache_sync = ensure_raw_parquet_cache()
+    changed_sources = (*cache_sync.converted_sources, *cache_sync.removed_sources)
+    has_current_ingestion = FALLBACK_INGESTION_MARKER.exists()
+    should_ingest = (
+        any(_is_timeseries_source(path) for path in changed_sources)
+        or not _parquet_is_up_to_date()
+        or not has_current_ingestion
+    )
+    if should_ingest:
+        result = run_smard_ingestion(cache_sync)
+        if result.get("status") == "ok":
+            PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+            FALLBACK_INGESTION_MARKER.write_text("1", encoding="utf-8")
+        else:
+            init_database()
+    else:
+        init_database()
     ensure_default_scenarios()
     yield
 
@@ -56,6 +100,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(verbrauch_router)
 
 
 @app.get("/health")
@@ -140,7 +186,10 @@ def get_ms4_binary(
     scenario_id: str = Query(default="mittel_2030"),
     weather_year: int = Query(default=2016),
 ):
-    payload = get_ms4_year_binary(scenario_id, weather_year)
+    try:
+        payload = get_ms4_year_binary(scenario_id, weather_year)
+    except Exception as exc:
+        raise _http_422(exc) from exc
     return Response(content=payload, media_type="application/octet-stream")
 
 
@@ -149,16 +198,26 @@ def post_ms4_export(
     scenario_id: str = Query(default="mittel_2030"),
     weather_year: str = Query(default="all"),
 ):
-    return export_ms4_outputs_to_csv(scenario_id, weather_year)
+    try:
+        return export_ms4_outputs_to_csv(scenario_id, weather_year)
+    except Exception as exc:
+        raise _http_422(exc) from exc
 
 
 @app.get("/netzlast/raw")
 def get_netzlast_raw_csv():
-    if RAW_DIR.exists():
-        matches = [f for f in sorted(RAW_DIR.glob("*.csv")) if "netzlast" in f.name.lower()]
-        if matches:
-            return FileResponse(path=matches[0], media_type="text/csv; charset=utf-8")
+    source = RAW_DIR / "01_Netzlast.csv"
+    if source.is_file():
+        return FileResponse(source, media_type="text/csv; charset=utf-8")
     return Response(status_code=404, content="01_Netzlast.csv nicht in 01-raw gefunden")
+
+
+@app.get("/netzlast/verbrauch/2045")
+def get_netzlast_2045_csv():
+    source = RAW_DIR / "Verbrauch" / "verbrauch_2045.csv"
+    if source.is_file():
+        return FileResponse(source, media_type="text/csv; charset=utf-8")
+    return Response(status_code=404, content="Verbrauch/verbrauch_2045.csv nicht gefunden")
 
 
 @app.get("/scenarios")
@@ -168,7 +227,10 @@ def get_scenarios():
 
 @app.post("/scenarios/simulate")
 def post_simulate_scenario(payload: ScenarioInput):
-    return save_and_run_scenario(payload)
+    try:
+        return save_and_run_scenario(payload)
+    except Exception as exc:
+        raise _http_422(exc) from exc
 
 
 @app.delete("/scenarios/{scenario_id}")
@@ -179,7 +241,10 @@ def remove_scenario(scenario_id: str):
 
 @app.get("/storage-costs")
 def get_storage_costs():
-    return load_all_storage_cost_years()
+    try:
+        return load_all_storage_cost_years()
+    except Exception as exc:
+        raise _http_422(exc) from exc
 
 
 @app.post("/storage-costs/update-csv")

@@ -1,6 +1,7 @@
 from pathlib import Path
 import polars as pl
-from simulation_engine.config import DATA_DIR, DB_PATH, PROCESSED_DIR, RAW_DIR, SMARD_PARQUET_PATH
+from simulation_engine.config import DATA_DIR, DB_PATH, PROCESSED_DIR, SMARD_PARQUET_PATH
+from simulation_engine.ingestion.raw_parquet import ensure_raw_parquet_cache
 
 MS4_PARQUET_PATH = PROCESSED_DIR / "ms4_15min.parquet"
 EXPORTS_DIR = DATA_DIR / "05-exports"
@@ -27,8 +28,17 @@ def _csv_data_rows(files: list[Path]) -> int:
     return total
 
 
+def _raw_parquet_data_rows(files: list[Path], csv_to_parquet: dict[Path, Path]) -> int:
+    return sum(
+        _parquet_row_count(csv_to_parquet[csv_path])
+        for csv_path in files
+        if csv_path in csv_to_parquet
+    )
+
+
 def build_live_lineage_graph() -> dict:
-    all_raw = sorted(RAW_DIR.glob("*.csv")) if RAW_DIR.exists() else []
+    raw_cache = ensure_raw_parquet_cache()
+    all_raw = sorted(raw_cache.csv_to_parquet)
 
     smard_gen = [f for f in all_raw if "smard_erzeugung" in f.name.lower()]
     smard_load = [f for f in all_raw if "smard_verbrauch" in f.name.lower()]
@@ -71,14 +81,14 @@ def build_live_lineage_graph() -> dict:
             "targetModule": target_mod,
         }
 
-    netz_rows = _csv_data_rows(netzlast)
-    bio_rows = _csv_data_rows(bio_2025)
+    netz_rows = _raw_parquet_data_rows(netzlast, raw_cache.csv_to_parquet)
+    bio_rows = _raw_parquet_data_rows(bio_2025, raw_cache.csv_to_parquet)
 
     nodes = [
         # Spalte 0: Rohdaten (ohne Dateigroessen!)
-        make_node("raw_smard_gen", "SMARD Erzeugung (2020–2026)", "RAW", 0, 0, smard_gen, _csv_data_rows(smard_gen)),
-        make_node("raw_smard_load", "SMARD Verbrauch (2020–2026)", "RAW", 0, 1, smard_load, _csv_data_rows(smard_load)),
-        make_node("raw_hist_gen", "Historische Erzeugung (2016–2019)", "RAW", 0, 2, hist_gen, _csv_data_rows(hist_gen)),
+        make_node("raw_smard_gen", "SMARD Erzeugung (2020–2026)", "RAW", 0, 0, smard_gen, _raw_parquet_data_rows(smard_gen, raw_cache.csv_to_parquet)),
+        make_node("raw_smard_load", "SMARD Verbrauch (2020–2026)", "RAW", 0, 1, smard_load, _raw_parquet_data_rows(smard_load, raw_cache.csv_to_parquet)),
+        make_node("raw_hist_gen", "Historische Erzeugung (2016–2019)", "RAW", 0, 2, hist_gen, _raw_parquet_data_rows(hist_gen, raw_cache.csv_to_parquet)),
         make_node("raw_bio_2025", "Biomasse & Wasserkraft (2025)", "RAW", 0, 3, bio_2025, bio_rows),
         make_node("raw_inst_cap", "Installierte Leistung [MW]", "RAW", 0, 4, inst_cap, 0, "Jahreswerte 2016–2025"),
         make_node("raw_studien", "Studienziele (2030 & 2045)", "RAW", 0, 5, studien, 0, "Min · Mittel · Max"),

@@ -1,3 +1,4 @@
+import { H2 } from "@blueprintjs/core";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import * as d3 from "d3";
 import ScenarioBadge from "../../components/layout/ScenarioBadge";
@@ -231,7 +232,7 @@ export default function NetzlastView({
     <div style={{ padding: "12px 20px", height: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, fontFamily: FONT, color: "#0f172a", overflow: "hidden" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, flexShrink: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <h2 style={{ margin: 0, fontSize: 17 }}>Netzlastmodell</h2>
+          <H2 style={{ margin: 0, fontSize: 17 }}>Netzlastmodell</H2>
           <ScenarioBadge scenario={scenario} onEditInStudio={onEditInStudio} />
         </div>
         <label style={{ fontSize: 12, color: "#475569", display: "flex", alignItems: "center", gap: 6 }}>

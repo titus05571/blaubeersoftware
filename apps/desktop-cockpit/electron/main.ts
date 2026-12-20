@@ -1,7 +1,33 @@
-import { app, BrowserWindow, ipcMain, Menu } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron'
 import { existsSync } from 'fs'
 import { join } from 'path'
 import { getEngineBaseUrl, startPythonSidecar, stopPythonSidecar } from './python-sidecar'
+
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+let windowStartup: Promise<void> | null = null
+
+function showOrStartWindow(): void {
+  const existingWindow = BrowserWindow.getAllWindows()[0]
+  if (existingWindow) {
+    if (existingWindow.isMinimized()) existingWindow.restore()
+    existingWindow.show()
+    existingWindow.focus()
+    return
+  }
+
+  if (app.isReady()) {
+    void startWindowOnce().catch(handleStartupFailure)
+  }
+}
+
+if (!hasSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    console.info('[Electron] Zweiter Start erkannt; vorhandenes Fenster wird aktiviert.')
+    showOrStartWindow()
+  })
+}
 
 ipcMain.handle('get-engine-url', () => getEngineBaseUrl())
 
@@ -42,7 +68,26 @@ async function createWindow(): Promise<void> {
   }
 }
 
-app.whenReady().then(createWindow)
+function startWindowOnce(): Promise<void> {
+  if (!windowStartup) {
+    windowStartup = createWindow().finally(() => {
+      windowStartup = null
+    })
+  }
+  return windowStartup
+}
+
+function handleStartupFailure(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error)
+  console.error('[Electron] Start fehlgeschlagen:', error)
+  dialog.showErrorBox('Blaubeer konnte nicht starten', message)
+  stopPythonSidecar()
+  app.quit()
+}
+
+if (hasSingleInstanceLock) {
+  app.whenReady().then(startWindowOnce).catch(handleStartupFailure)
+}
 
 app.on('window-all-closed', () => {
   stopPythonSidecar()

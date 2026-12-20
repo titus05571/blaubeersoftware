@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { H2 } from "@blueprintjs/core";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { FONT } from "../baseline-analysis/smardDataModel";
 import {
   BATTERY_INIT_SOC_PCT,
@@ -19,6 +20,7 @@ import {
   type StorageCostCatalog,
   type WeatherYearSeries,
 } from "../dunkelflaute/dunkelflauteModel";
+import VerbrauchCsvBlock, { type CsvStatus } from "./VerbrauchCsvBlock";
 
 export type ScenarioParams = {
   scenario_id: string;
@@ -62,6 +64,10 @@ export type ScenarioParams = {
   backup_gas_price_eur_mwh_th?: number;
   co2_price_eur_per_ton?: number;
   wacc_pct?: number;
+  verbrauch_szenario?: "Min" | "Mittel" | "Max";
+  verbrauch_basisjahr?: number;
+  verbrauch_ev_anteil?: number | null;
+  verbrauch_flex_anteil?: number | null;
 };
 
 export type ScenarioResult = {
@@ -80,6 +86,14 @@ export type ScenarioResult = {
   cost_eur_per_mwh: number;
   generation_split_twh: { pv: number; wind_onshore: number; wind_offshore: number; bio_hydro: number };
   triangle_scores?: { climate: number; security: number; economy: number };
+  verbrauch?: {
+    gesamt_twh?: number;
+    lastspitze_gw?: number;
+    ev_anteil?: number;
+    flex_anteil?: number;
+    wp_twh?: number | null;
+    zeitstempel_geprueft?: boolean;
+  };
 };
 
 export type ScenarioRecord = {
@@ -148,6 +162,8 @@ export default function ScenarioStudioView({
   const [liveResult, setLiveResult] = useState<ScenarioResult | null>(activeRecord ? activeRecord.result : null);
   const [studyTargets, setStudyTargets] = useState<StudyTargetPkg[]>([]);
   const [weatherYears, setWeatherYears] = useState<number[]>([2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]);
+  const [weatherYearsConfirmed, setWeatherYearsConfirmed] = useState(false);
+  const [csvConsumptionStatus, setCsvConsumptionStatus] = useState<CsvStatus>({ ready: false });
   const [costCatalog, setCostCatalog] = useState<StorageCostCatalog | null>(null);
   const [refCaps, setRefCaps] = useState<{ refPvGw: number; refWindOnGw: number; refWindOffGw: number } | null>(null);
   const [netzlastMwh, setNetzlastMwh] = useState<Float64Array | null>(null);
@@ -165,7 +181,10 @@ export default function ScenarioStudioView({
       .then((d) => {
         if (cancelled) return;
         if (d.scenarios) setStudyTargets(d.scenarios);
-        if (d.available_weather_years?.length) setWeatherYears(d.available_weather_years);
+        if (d.available_weather_years?.length) {
+          setWeatherYears(d.available_weather_years);
+          setWeatherYearsConfirmed(Boolean(d.ready));
+        }
         if (d.ready && d.detail?.p_neu_mw) {
           const mw = d.detail.p_neu_mw;
           setRefCaps({
@@ -253,6 +272,12 @@ export default function ScenarioStudioView({
     };
   }, [draft, liveResult, costCatalog, genSeries, netzlastMwh]);
 
+  const updateCsvConsumptionStatus = useCallback((status: CsvStatus) => {
+    setCsvConsumptionStatus((prev) =>
+      prev.ready === status.ready && prev.gesamtTwh === status.gesamtTwh ? prev : status,
+    );
+  }, []);
+
   if (costError) {
     return <div style={{ padding: 24, color: "#dc2626", fontWeight: 600 }}>Kostendatei-Fehler: {costError}</div>;
   }
@@ -266,6 +291,11 @@ export default function ScenarioStudioView({
 
   const update = <K extends keyof ScenarioParams>(key: K, val: ScenarioParams[K]) => {
     setDraft((prev) => (prev ? { ...prev, [key]: val } : prev));
+    setIsDirty(true);
+  };
+
+  const patchCsvConsumption = (patch: Partial<ScenarioParams>) => {
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
     setIsDirty(true);
   };
 
@@ -490,7 +520,7 @@ export default function ScenarioStudioView({
   return (
     <div style={{ padding: "12px 20px", height: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, fontFamily: FONT, color: "#0f172a", overflow: "hidden" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, flexShrink: 0 }}>
-        <h2 style={{ margin: 0, fontSize: 17 }}>Szenario-Studio</h2>
+        <H2 style={{ margin: 0, fontSize: 17 }}>Szenario-Studio</H2>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <select
             value={draft.scenario_id}
@@ -607,7 +637,11 @@ export default function ScenarioStudioView({
               Wetterjahr
               <select
                 value={draft.weather_year}
-                onChange={(e) => update("weather_year", Number(e.target.value))}
+                onChange={(e) => {
+                  const year = Number(e.target.value);
+                  setDraft((prev) => prev ? { ...prev, weather_year: year, verbrauch_basisjahr: year } : prev);
+                  setIsDirty(true);
+                }}
                 style={{ width: "100%", marginTop: 3, padding: "5px 8px", borderRadius: 6, border: "1px solid #cbd5e1" }}
               >
                 {weatherYears.map((y) => <option key={y} value={y}>{y}</option>)}
@@ -627,6 +661,29 @@ export default function ScenarioStudioView({
                 Automatisch berechnet: <strong>{fmt1(derivedDemand.totalDemandTwh)} TWh</strong> gesamt ·{" "}
                 EV+WP <strong>{fmt1(derivedDemand.flexSectorTwh)} TWh ({fmt1(derivedDemand.flexSectorSharePct)} %)</strong> ·{" "}
                 Industrie-H₂ <strong>{fmt1(derivedDemand.industryH2Twh)} TWh</strong> (netzdienlich, 4.000 Vbh/a)
+              </div>
+              <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: 7, display: "flex", flexDirection: "column", gap: 6 }}>
+                <strong style={{ fontSize: 12 }}>CSV-Verbrauchsprofil für das Netzlastmodul</strong>
+                {cYear === 2030 || cYear === 2045 ? (
+                  <VerbrauchCsvBlock
+                    engineUrl={engineUrl}
+                    draft={draft}
+                    csvWeatherYears={weatherYears}
+                    weatherYearsConfirmed={weatherYearsConfirmed}
+                    csvCostYears={availableCostYears}
+                    onPatch={patchCsvConsumption}
+                    onStatus={updateCsvConsumptionStatus}
+                  />
+                ) : (
+                  <div style={{ fontSize: 11.5, color: "#64748b" }}>
+                    Für {cYear} liegt kein Verbrauchs-CSV-Profil vor. Das Netzlastmodul kann die Profile 2030 und 2045 weiterhin separat anzeigen.
+                  </div>
+                )}
+                {(cYear === 2030 || cYear === 2045) && !csvConsumptionStatus.ready && (
+                  <div role="status" style={{ fontSize: 11, color: "#64748b" }}>
+                    CSV-Prüfung läuft oder ist nicht verfügbar; das bestehende Szenariomodell bleibt nutzbar.
+                  </div>
+                )}
               </div>
             </div>
 

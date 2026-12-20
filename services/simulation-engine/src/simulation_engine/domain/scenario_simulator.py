@@ -12,6 +12,7 @@ from simulation_engine.domain.generation_ms4 import (
     load_installed_capacities,
 )
 from simulation_engine.domain.storage_costs_service import get_cost_record_for_year
+from simulation_engine.ingestion.raw_parquet import ensure_raw_parquet_cache
 
 SCENARIOS_DIR = DATA_DIR / "04-scenarios"
 
@@ -51,12 +52,20 @@ class ScenarioInput(BaseModel):
     dsm_window_hours: float = 24.0
     dsm_rebound_factor: float = 1.0
     wacc_pct: float = 6.0
+    h2_import_price_eur_mwh: float | None = None
+    dsm_max_power_gw: float | None = None
+    net_import_max_gw: float | None = None
+    import_price_eur_mwh: float | None = None
+    auto_size_backup_ocgt: bool | None = None
+    backup_gas_price_eur_mwh_th: float | None = None
+    co2_price_eur_per_ton: float | None = None
+    verbrauch_szenario: str | None = None
+    verbrauch_basisjahr: int | None = None
+    verbrauch_ev_anteil: float | None = None
+    verbrauch_flex_anteil: float | None = None
 
 
-# ---------------------------------------------------------------------------
-# VORLAGEN: Hier Namen und Werte anpassen. Änderungen werden beim nächsten
-# Engine-Start (npm run dev) automatisch in die Datenbank übernommen.
-# ---------------------------------------------------------------------------
+# Vordefinierte Beispiel-Szenarien für den Einstieg.
 DEFAULT_PRESETS: list[ScenarioInput] = [
     ScenarioInput(
         scenario_id="test-szenario-2",
@@ -140,11 +149,16 @@ def _annuity(wacc_pct: float, lifetime: float) -> float:
 
 def _load_real_netzlast_profile() -> np.ndarray:
     """Liest ausschliesslich das echte 15-Min-Lastprofil aus 01_Netzlast.csv (ohne Kostenbezug, ohne Fallback)."""
-    files = [f for f in sorted(RAW_DIR.glob("*.csv")) if "netzlast" in f.name.lower()]
+    cache = ensure_raw_parquet_cache()
+    files = [
+        parquet_path
+        for csv_path, parquet_path in cache.csv_to_parquet.items()
+        if "netzlast" in csv_path.name.lower()
+    ]
     if not files:
         raise FileNotFoundError("01_Netzlast.csv fehlt in workspace-data/01-raw/.")
 
-    raw = pl.read_csv(files[0], separator=";", infer_schema_length=0, encoding="utf8-lossy")
+    raw = pl.read_parquet(sorted(files)[0])
     cols = {c.lstrip("\ufeff").strip().lower(): c for c in raw.columns}
     base_col = next(
         (v for k, v in cols.items() if k.startswith(("netzlast [mwh]", "netzlast_2025", "gesamt (netzlast)"))),
@@ -214,7 +228,6 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
     if len(raw_load_prof) >= n:
         load_slice = raw_load_prof[:n]
     else:
-        # Schalttag (35.136 vs. 35.040): letzten Tag sauber anfuegen
         extra = raw_load_prof[-(n - len(raw_load_prof)) :]
         load_slice = np.concatenate([raw_load_prof, extra])
     load_norm = load_slice / float(np.sum(load_slice))
@@ -412,34 +425,26 @@ def save_and_run_scenario(params: ScenarioInput) -> dict:
     return record
 
 
-# Merker: Vorlagen werden genau EINMAL pro Engine-Start mit DEFAULT_PRESETS abgeglichen
 _PRESETS_SYNCED = False
 _PRESETS_LOCK = threading.Lock()
 
 
 def ensure_default_scenarios() -> None:
-    """Löscht beim ersten Aufruf nach dem Engine-Start alle alten Vorlagen (is_preset = TRUE)
-    aus DuckDB und 04-scenarios/ und baut sie neu aus DEFAULT_PRESETS auf.
-    Eigene Szenarien (is_preset = FALSE) bleiben unangetastet."""
     global _PRESETS_SYNCED
     if _PRESETS_SYNCED:
         return
     with _PRESETS_LOCK:
         if _PRESETS_SYNCED:
             return
-
         with get_db() as con:
             old_ids = [r[0] for r in con.execute("SELECT scenario_id FROM scenarios WHERE is_preset = TRUE").fetchall()]
             con.execute("DELETE FROM scenarios WHERE is_preset = TRUE")
-
         for sid in old_ids:
-            snap = SCENARIOS_DIR / (sid + ".json")
-            if snap.exists():
-                snap.unlink()
-
+            snapshot = SCENARIOS_DIR / (sid + ".json")
+            if snapshot.exists():
+                snapshot.unlink()
         for preset in DEFAULT_PRESETS:
             save_and_run_scenario(preset)
-
         _PRESETS_SYNCED = True
 
 

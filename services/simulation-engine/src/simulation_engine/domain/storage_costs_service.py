@@ -1,8 +1,10 @@
 import csv
 import re
 from pathlib import Path
+import polars as pl
 from pydantic import BaseModel
 from simulation_engine.config import DATA_DIR, RAW_DIR
+from simulation_engine.ingestion.raw_parquet import ensure_raw_parquet_cache
 
 EXPORTS_DIR = DATA_DIR / "05-exports"
 
@@ -12,16 +14,17 @@ class UpdateBatteryMixRequest(BaseModel):
     utility_share_pct: float
 
 
-def _discover_cost_csvs() -> dict[int, Path]:
-    """Findet alle real vorhandenen costs_<Jahr>_software_speicher*.csv Dateien in 01-raw/."""
+def _discover_cost_files() -> dict[int, tuple[Path, Path]]:
+    """Findet die Quelldatei und Parquet-Kopie aller Speicherkosten-Jahre."""
     if not RAW_DIR.exists():
         raise FileNotFoundError(f"Ordner {RAW_DIR} existiert nicht.")
 
-    found: dict[int, Path] = {}
-    for f in sorted(RAW_DIR.glob("*.csv")):
-        m = re.search(r"costs_(\d{4})_software_speicher", f.name, re.IGNORECASE)
+    found: dict[int, tuple[Path, Path]] = {}
+    cache = ensure_raw_parquet_cache()
+    for csv_path, parquet_path in cache.csv_to_parquet.items():
+        m = re.search(r"costs_(\d{4})_software_speicher", csv_path.name, re.IGNORECASE)
         if m:
-            found[int(m.group(1))] = f
+            found[int(m.group(1))] = (csv_path, parquet_path)
 
     if not found:
         raise FileNotFoundError(
@@ -30,39 +33,37 @@ def _discover_cost_csvs() -> dict[int, Path]:
     return dict(sorted(found.items()))
 
 
-def _parse_single_cost_csv(path: Path) -> tuple[dict[str, dict[str, float]], list[dict], float]:
-    """Liest alle Technologien, Parameter und das hinterlegte Batterie-Verhaeltnis direkt aus der CSV."""
+def _parse_single_cost_parquet(path: Path) -> tuple[dict[str, dict[str, float]], list[dict], float]:
+    """Liest Technologien und Parameter aus der vorbereiteten Parquet-Datei."""
     tech_map: dict[str, dict[str, float]] = {}
     raw_rows: list[dict] = []
     source_share_pct: float | None = None
 
-    with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
-            tech = (row.get("technology") or "").strip()
-            param = (row.get("parameter") or "").strip()
-            val_str = (row.get("value") or "").strip().replace(",", ".")
-            if not tech or not param or not val_str:
-                continue
+    for row in pl.read_parquet(path).iter_rows(named=True):
+        tech = (row.get("technology") or "").strip()
+        param = (row.get("parameter") or "").strip()
+        val_str = (row.get("value") or "").strip().replace(",", ".")
+        if not tech or not param or not val_str:
+            continue
 
-            val = float(val_str)
-            tech_map.setdefault(tech, {})[param] = val
-            raw_rows.append({
-                "technology": tech,
-                "parameter": param,
-                "value": val,
-                "unit": (row.get("unit") or "").strip(),
-                "source": (row.get("source") or "").strip(),
-                "further_description": (row.get("further description") or "").strip(),
-                "software_status": (row.get("software_status") or "").strip(),
-                "cost_component": (row.get("cost_component") or "").strip(),
-                "formula_hint": (row.get("formula_hint") or "").strip(),
-            })
+        val = float(val_str)
+        tech_map.setdefault(tech, {})[param] = val
+        raw_rows.append({
+            "technology": tech,
+            "parameter": param,
+            "value": val,
+            "unit": (row.get("unit") or "").strip(),
+            "source": (row.get("source") or "").strip(),
+            "further_description": (row.get("further description") or "").strip(),
+            "software_status": (row.get("software_status") or "").strip(),
+            "cost_component": (row.get("cost_component") or "").strip(),
+            "formula_hint": (row.get("formula_hint") or "").strip(),
+        })
 
-            if tech == "battery" and source_share_pct is None:
-                m_src = re.search(r"(\d+(?:[.,]\d+)?)\s*%\s*utility", row.get("source") or "", re.IGNORECASE)
-                if m_src:
-                    source_share_pct = float(m_src.group(1).replace(",", "."))
+        if tech == "battery" and source_share_pct is None:
+            m_src = re.search(r"(\d+(?:[.,]\d+)?)\s*%\s*utility", row.get("source") or "", re.IGNORECASE)
+            if m_src:
+                source_share_pct = float(m_src.group(1).replace(",", "."))
 
     # Falls nicht im source-Text -> exakt algebraisch aus battery, utility battery & home battery berechnen
     if source_share_pct is None:
@@ -78,12 +79,12 @@ def _parse_single_cost_csv(path: Path) -> tuple[dict[str, dict[str, float]], lis
 
 
 def load_all_storage_cost_years() -> dict:
-    csv_map = _discover_cost_csvs()
-    years_list = list(csv_map.keys())
+    file_map = _discover_cost_files()
+    years_list = list(file_map.keys())
     years_out: dict[str, dict] = {}
 
-    for yr, csv_path in csv_map.items():
-        tech_map, raw_rows, util_pct = _parse_single_cost_csv(csv_path)
+    for yr, (csv_path, parquet_path) in file_map.items():
+        tech_map, raw_rows, util_pct = _parse_single_cost_parquet(parquet_path)
         years_out[str(yr)] = {
             "year": yr,
             "csvFile": csv_path.name,
@@ -104,12 +105,12 @@ def get_cost_record_for_year(year: int) -> dict:
 
 
 def update_battery_csv_mix(year: int, utility_share_pct: float) -> dict:
-    csv_map = _discover_cost_csvs()
-    if year not in csv_map:
+    file_map = _discover_cost_files()
+    if year not in file_map:
         raise FileNotFoundError(f"costs_{year}_software_speicher.csv nicht in 01-raw/ gefunden.")
 
-    csv_file = csv_map[year]
-    tech_map, _, _ = _parse_single_cost_csv(csv_file)
+    csv_file, parquet_file = file_map[year]
+    tech_map, _, _ = _parse_single_cost_parquet(parquet_file)
     util_params = tech_map["utility battery"]
     home_params = tech_map["home battery"]
 
@@ -128,10 +129,9 @@ def update_battery_csv_mix(year: int, utility_share_pct: float) -> dict:
         f"from PyPSA costs_{year} (DEA / Energywatchgroup)"
     )
 
-    with csv_file.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
-        reader = csv.DictReader(fh)
-        fieldnames = list(reader.fieldnames or [])
-        rows = list(reader)
+    raw_costs = pl.read_parquet(parquet_file)
+    fieldnames = raw_costs.columns
+    rows = raw_costs.to_dicts()
 
     for r in rows:
         if (r.get("technology") or "").strip() == "battery":
@@ -154,9 +154,12 @@ def update_battery_csv_mix(year: int, utility_share_pct: float) -> dict:
             writer.writeheader()
             writer.writerows(rows)
 
+    ensure_raw_parquet_cache()
+
     return {
         "status": "ok",
         "updated_in_raw": str(csv_file),
+        "updated_parquet": str(parquet_file),
         "exported_to": str(export_path),
         "mix": mix_values,
     }

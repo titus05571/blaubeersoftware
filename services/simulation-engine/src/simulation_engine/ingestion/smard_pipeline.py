@@ -2,6 +2,7 @@ from pathlib import Path
 import polars as pl
 from simulation_engine.config import PROCESSED_DIR, RAW_DIR, SMARD_PARQUET_PATH
 from simulation_engine.database.db_manager import init_database
+from simulation_engine.ingestion.raw_parquet import RawParquetCacheSync, ensure_raw_parquet_cache
 
 MS4_PARQUET_PATH = PROCESSED_DIR / "ms4_15min.parquet"
 
@@ -66,8 +67,8 @@ def _extract_time_exprs(raw_df: pl.DataFrame) -> tuple[pl.Expr, pl.Expr]:
     return start_ms, end_ms
 
 
-def _normalize_single_gen_csv(csv_path: Path) -> pl.DataFrame:
-    raw = pl.read_csv(csv_path, separator=";", infer_schema_length=0)
+def _normalize_single_gen_parquet(parquet_path: Path) -> pl.DataFrame:
+    raw = pl.read_parquet(parquet_path)
     start_expr, end_expr = _extract_time_exprs(raw)
     exprs: list[pl.Expr] = [start_expr, end_expr]
 
@@ -124,19 +125,20 @@ def _finalize_gen_frame(df: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def run_smard_ingestion() -> dict:
+def run_smard_ingestion(cache_sync: RawParquetCacheSync | None = None) -> dict:
     if not RAW_DIR.exists():
         return {"status": "missing_files", "message": "Ordner workspace-data/01-raw/ fehlt."}
 
-    all_csvs = sorted(RAW_DIR.glob("*.csv"))
+    cache_sync = cache_sync or ensure_raw_parquet_cache()
+    all_parquets = sorted(cache_sync.csv_to_parquet.values())
 
     # 1. Dateien NUR fuer Ist-Analyse: nur smard_erzeugung + smard_verbrauch (ohne Realisierte_Erzeugung_2016..2019!)
-    ist_gen_files = [f for f in all_csvs if "smard_erzeugung" in f.name.lower()]
-    ist_load_files = [f for f in all_csvs if "smard_verbrauch" in f.name.lower()]
+    ist_gen_files = [f for f in all_parquets if "smard_erzeugung" in f.name.lower()]
+    ist_load_files = [f for f in all_parquets if "smard_verbrauch" in f.name.lower()]
 
     # 2. Dateien fuer Modul Erzeugung (MS4): ALLE Erzeugungs-Dateien (2016-2025)
     ms4_gen_files = [
-        f for f in all_csvs
+        f for f in all_parquets
         if "erzeugung" in f.name.lower()
         and "installiert" not in f.name.lower()
         and "leistung" not in f.name.lower()
@@ -151,14 +153,14 @@ def run_smard_ingestion() -> dict:
     # --- A) PARQUET 1 BAUEN: smard_15min.parquet (NUR smard_erzeugung + smard_verbrauch fuer Ist-Analyse) ---
     target_ist_gen = ist_gen_files if ist_gen_files else ms4_gen_files
     ist_df = _finalize_gen_frame(
-        pl.concat([_normalize_single_gen_csv(f) for f in target_ist_gen], how="vertical_relaxed")
+        pl.concat([_normalize_single_gen_parquet(f) for f in target_ist_gen], how="vertical_relaxed")
     ).filter(pl.col("generation_total_mwh") > 0)
 
     has_consumption = False
     if ist_load_files:
         load_frames: list[pl.DataFrame] = []
         for lf in ist_load_files:
-            raw_l = pl.read_csv(lf, separator=";", infer_schema_length=0)
+            raw_l = pl.read_parquet(lf)
             v_col = _find_col(raw_l.columns, "Gesamt") or _find_col(raw_l.columns, "Netzlast")
             if v_col:
                 s_expr, _ = _extract_time_exprs(raw_l)
@@ -167,7 +169,7 @@ def run_smard_ingestion() -> dict:
                 )
         if load_frames:
             load_df = pl.concat(load_frames, how="vertical_relaxed").unique(subset=["start_ms"], keep="first")
-            # Inner Join stellt sicher, dass nur gemeinsame Intervalle (2020-2026) in der Ist-Analyse landen!
+            # Inner Join stellt sicher, dass nur gemeinsame Intervalle in der Ist-Analyse landen.
             ist_df = ist_df.join(load_df, on="start_ms", how="inner").filter(pl.col("consumption_mwh") > 0)
             has_consumption = True
 
@@ -179,7 +181,7 @@ def run_smard_ingestion() -> dict:
     # --- B) PARQUET 2 BAUEN: ms4_15min.parquet (ALLE 10 Wetterjahre 2016-2025 fuer Modul Erzeugung) ---
     if ms4_gen_files:
         ms4_df = _finalize_gen_frame(
-            pl.concat([_normalize_single_gen_csv(f) for f in ms4_gen_files], how="vertical_relaxed")
+            pl.concat([_normalize_single_gen_parquet(f) for f in ms4_gen_files], how="vertical_relaxed")
         )
         ms4_df.write_parquet(MS4_PARQUET_PATH, compression="zstd")
 
@@ -189,7 +191,9 @@ def run_smard_ingestion() -> dict:
         "status": "ok",
         "rows_written": len(ist_df),
         "has_consumption": has_consumption,
-        "files_merged": [f.name for f in ms4_gen_files],
+        "files_merged": [f.with_suffix(".csv").name for f in ms4_gen_files],
         "filled_nuclear_rows": 0,
         "skipped_rows": 0,
+        "raw_csvs_converted": len(cache_sync.converted_sources),
+        "raw_parquet_dir": str(PROCESSED_DIR / "raw-parquet"),
     }

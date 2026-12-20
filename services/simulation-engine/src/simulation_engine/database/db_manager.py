@@ -1,12 +1,31 @@
 from contextlib import contextmanager
+import time
 import duckdb
 from simulation_engine.config import DATA_DIR, DB_PATH, SMARD_PARQUET_PATH
+
+
+_DB_CONNECT_RETRIES = 8
+
+
+def _connect_with_retry():
+    for attempt in range(_DB_CONNECT_RETRIES):
+        try:
+            return duckdb.connect(str(DB_PATH))
+        except Exception as exc:
+            message = str(exc).lower()
+            is_file_lock = (
+                type(exc).__name__ == "IOException"
+                and ("cannot open file" in message or "lock" in message or "used by another process" in message)
+            )
+            if not is_file_lock or attempt == _DB_CONNECT_RETRIES - 1:
+                raise
+            time.sleep(min(0.15 * (2**attempt), 1.0))
 
 
 @contextmanager
 def get_db():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect(str(DB_PATH))
+    con = _connect_with_retry()
     try:
         yield con
     finally:

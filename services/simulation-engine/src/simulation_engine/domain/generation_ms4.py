@@ -1,19 +1,16 @@
+from pathlib import Path
 import numpy as np
 import polars as pl
 from simulation_engine.config import DATA_DIR, PROCESSED_DIR, RAW_DIR
 from simulation_engine.database.db_manager import get_db
+from simulation_engine.ingestion.raw_parquet import ensure_raw_parquet_cache
 from simulation_engine.ingestion.smard_pipeline import run_smard_ingestion
 
 EXPORTS_DIR = DATA_DIR / "05-exports"
 MS4_PARQUET_PATH = PROCESSED_DIR / "ms4_15min.parquet"
 
-HISTORICAL_CAPACITY_FALLBACK_MW: dict[int, dict[str, float]] = {
-    2016: {"pv": 39224.0, "wind_onshore": 41160.0, "wind_offshore": 3283.0, "biomass": 7052.0, "hydro": 5613.0, "other_ee": 450.0},
-    2017: {"pv": 40679.0, "wind_onshore": 45460.0, "wind_offshore": 4131.0, "biomass": 7227.0, "hydro": 5607.0, "other_ee": 450.0},
-    2018: {"pv": 42339.0, "wind_onshore": 50516.0, "wind_offshore": 5387.0, "biomass": 7544.0, "hydro": 5637.0, "other_ee": 450.0},
-    2019: {"pv": 45299.0, "wind_onshore": 52447.0, "wind_offshore": 6393.0, "biomass": 7752.0, "hydro": 5316.0, "other_ee": 450.0},
-    2025: {"pv": 86408.0, "wind_onshore": 63192.0, "wind_offshore": 9215.0, "biomass": 8766.0, "hydro": 5350.0, "other_ee": 446.0},
-}
+def _raw_parquet_files() -> list[Path]:
+    return sorted(ensure_raw_parquet_cache().csv_to_parquet.values())
 
 SCENARIO_META = [
     ("min_2030", "2030 — Min (Langsam)", 2030, "Min", "Min 2030 [MW]"),
@@ -42,16 +39,18 @@ def _parse_mw_value(val: object) -> float:
 
 
 def load_installed_capacities() -> dict[int, dict[str, float]]:
-    capacities: dict[int, dict[str, float]] = {yr: dict(v) for yr, v in HISTORICAL_CAPACITY_FALLBACK_MW.items()}
+    capacities: dict[int, dict[str, float]] = {}
     if not RAW_DIR.exists():
         return capacities
 
     cap_files = [
-        f for f in sorted(RAW_DIR.glob("*.csv"))
+        f for f in _raw_parquet_files()
         if ("installiert" in f.name.lower() or "leistung" in f.name.lower()) and "studien" not in f.name.lower()
     ]
+    if not cap_files:
+        return capacities
     for csv_path in cap_files:
-        raw = pl.read_csv(csv_path, separator=";", infer_schema_length=0, encoding="utf8-lossy")
+        raw = pl.read_parquet(csv_path)
         cols = {c.lstrip("\ufeff").strip(): c for c in raw.columns}
 
         def match_col(prefix: str, required: bool = True) -> str | None:
@@ -68,7 +67,7 @@ def load_installed_capacities() -> dict[int, dict[str, float]]:
         c_woff = match_col("Wind Offshore")
         c_won = match_col("Wind Onshore")
         c_pv = match_col("Photovoltaik")
-        c_other = match_col("Sonstige Erneuerbare", required=False)
+        c_other = match_col("Sonstige Erneuerbare")
 
         for row in raw.iter_rows(named=True):
             date_str = str(row[c_date] or "").strip()
@@ -81,20 +80,20 @@ def load_installed_capacities() -> dict[int, dict[str, float]]:
                         "wind_offshore": _parse_mw_value(row[c_woff]),
                         "biomass": _parse_mw_value(row[c_bio]),
                         "hydro": _parse_mw_value(row[c_hydro]),
-                        "other_ee": _parse_mw_value(row[c_other]) if c_other else 446.0,
+                        "other_ee": _parse_mw_value(row[c_other]),
                     }
     return capacities
 
 
 def _load_constant_2025_bio_hydro_slots() -> dict[str, tuple[float, float, float]] | None:
-    """Liest Biomasse_und_Wasserkraft_fuer_2025.csv (Basisjahr 2025, SF = 1 konstant)."""
+    """Liest die optionale 2025-Zeitreihe für Biomasse, Wasserkraft und sonstige EE."""
     if not RAW_DIR.exists():
         return None
-    matches = [f for f in sorted(RAW_DIR.glob("*.csv")) if "biomasse" in f.name.lower() and "wasser" in f.name.lower()]
+    matches = [f for f in _raw_parquet_files() if "biomasse" in f.name.lower() and "wasser" in f.name.lower()]
     if not matches:
         return None
 
-    raw = pl.read_csv(matches[0], separator=";", infer_schema_length=0, encoding="utf8-lossy")
+    raw = pl.read_parquet(matches[0])
     cols = {c.lstrip("\ufeff").strip(): c for c in raw.columns}
 
     def find_c(prefix: str) -> str | None:
@@ -123,21 +122,25 @@ def _load_constant_2025_bio_hydro_slots() -> dict[str, tuple[float, float, float
 
 
 def load_study_scenarios() -> list[dict]:
-    csv_files = [f for f in sorted(RAW_DIR.glob("*.csv")) if "studien" in f.name.lower()] if RAW_DIR.exists() else []
-    if not csv_files:
-        raise FileNotFoundError("studienziele.csv nicht in workspace-data/01-raw/ gefunden.")
+    parquet_files = [f for f in _raw_parquet_files() if "studien" in f.name.lower()] if RAW_DIR.exists() else []
+    if not parquet_files:
+        return []
 
-    cap_2025 = load_installed_capacities().get(2025, HISTORICAL_CAPACITY_FALLBACK_MW[2025])
-    lines = csv_files[0].read_text(encoding="utf-8-sig").splitlines()
-    headers = [h.strip() for h in lines[0].split(";")]
+    cap_2025 = load_installed_capacities().get(2025)
+    if cap_2025 is None:
+        return []
+    raw = pl.read_parquet(parquet_files[0])
+    headers = [header.strip() for header in raw.columns]
 
     row_map: dict[str, dict[str, float]] = {}
-    for line in lines[1:]:
-        if not line.strip():
+    for parts in raw.iter_rows():
+        if not parts:
             continue
-        parts = [p.strip() for p in line.split(";")]
-        label = parts[0].lower()
-        values = {headers[i]: _parse_mw_value(parts[i]) for i in range(1, min(len(headers), len(parts)))}
+        label = str(parts[0] or "").lower()
+        values = {
+            headers[i]: _parse_mw_value(parts[i])
+            for i in range(1, min(len(headers), len(parts)))
+        }
         if "photovoltaik" in label or "(pv)" in label:
             row_map["pv"] = values
         elif "onshore" in label:
@@ -164,7 +167,7 @@ def load_study_scenarios() -> list[dict]:
     ]
 
 
-def _resolve_scenario(scenario_id: str, scenarios: list[dict]) -> dict:
+def _resolve_scenario(scenario_id: str, scenarios: list[dict], cap_2025: dict[str, float]) -> dict:
     """Findet ein MS4-Studienpaket ODER ein Szenario aus dem Szenario-Studio."""
     found = next((s for s in scenarios if s["scenario_id"] == scenario_id), None)
     if found:
@@ -172,7 +175,6 @@ def _resolve_scenario(scenario_id: str, scenarios: list[dict]) -> dict:
 
     from simulation_engine.domain.scenario_simulator import list_all_scenarios
 
-    cap_2025 = load_installed_capacities().get(2025, HISTORICAL_CAPACITY_FALLBACK_MW[2025])
     for rec in list_all_scenarios():
         p = rec["params"]
         if p["scenario_id"] == scenario_id:
@@ -299,16 +301,18 @@ def _context():
         load_study_scenarios(),
         get_complete_weather_years(caps),
         _load_constant_2025_bio_hydro_slots(),
-        caps.get(2025, HISTORICAL_CAPACITY_FALLBACK_MW[2025]),
+        caps.get(2025),
     )
 
 
 def evaluate_ms4_scenario(scenario_id: str, selected_weather_year: int | None = None) -> dict:
     caps, scenarios, valid_years, slots, cap25 = _context()
+    if cap25 is None:
+        return {"ready": False, "message": "Installierte Leistungen für 2025 fehlen. Bitte SMARD-CSVs neu einlesen."}
     if not valid_years:
         return {"ready": False, "message": "Bitte einmal auf 'CSVs neu einlesen' klicken."}
 
-    scen = _resolve_scenario(scenario_id, scenarios)
+    scen = _resolve_scenario(scenario_id, scenarios, cap25)
     active_wy = selected_weather_year if selected_weather_year in valid_years else valid_years[0]
 
     comparison: list[dict] = []
@@ -334,7 +338,11 @@ def evaluate_ms4_scenario(scenario_id: str, selected_weather_year: int | None = 
 
 def get_ms4_year_binary(scenario_id: str, weather_year: int) -> bytes:
     caps, scenarios, valid_years, slots, cap25 = _context()
-    scen = _resolve_scenario(scenario_id, scenarios)
+    if cap25 is None:
+        raise ValueError("Installierte Leistungen für 2025 fehlen. Bitte SMARD-CSVs neu einlesen.")
+    if not valid_years:
+        raise ValueError("Keine vollständigen Wetterjahre verfügbar. Bitte SMARD-CSVs neu einlesen.")
+    scen = _resolve_scenario(scenario_id, scenarios, cap25)
     wy = weather_year if weather_year in valid_years else valid_years[0]
     _, df = _compute_year_frame(wy, scen["p_inst_neu_mw"], caps[wy], cap25, slots)
 
@@ -354,7 +362,11 @@ def get_ms4_year_binary(scenario_id: str, weather_year: int) -> bytes:
 
 def export_ms4_outputs_to_csv(scenario_id: str, weather_year: int | str) -> dict:
     caps, scenarios, valid_years, slots, cap25 = _context()
-    scen = _resolve_scenario(scenario_id, scenarios)
+    if cap25 is None:
+        raise ValueError("Installierte Leistungen für 2025 fehlen. Bitte SMARD-CSVs neu einlesen.")
+    if not valid_years:
+        raise ValueError("Keine vollständigen Wetterjahre verfügbar. Bitte SMARD-CSVs neu einlesen.")
+    scen = _resolve_scenario(scenario_id, scenarios, cap25)
 
     years = valid_years if str(weather_year) == "all" else [int(weather_year)]
     frames = [_compute_year_frame(wy, scen["p_inst_neu_mw"], caps[wy], cap25, slots)[1] for wy in years if wy in caps]

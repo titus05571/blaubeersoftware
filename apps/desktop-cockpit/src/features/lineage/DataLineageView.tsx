@@ -1,3 +1,4 @@
+import { Code, H2, H3 } from "@blueprintjs/core";
 import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type WheelEvent } from "react";
 import { FONT } from "../baseline-analysis/smardDataModel";
 import type { ModuleId } from "../../components/layout/Sidebar";
@@ -153,7 +154,7 @@ export default function DataLineageView({
     <div style={{ height: "100%", display: "flex", flexDirection: "column", fontFamily: FONT, color: "#0f172a", overflow: "hidden" }}>
       <div style={{ padding: "10px 20px", background: "#ffffff", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
         <div>
-          <h2 style={{ margin: 0, fontSize: 17 }}>Data Lineage</h2>
+          <H2 style={{ margin: 0, fontSize: 17 }}>Data Lineage</H2>
         </div>
 
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -338,7 +339,7 @@ export default function DataLineageView({
                 <span style={{ fontSize: 10.5, fontWeight: 800, color: CATEGORY_META[selectedNode.category].color }}>
                   {CATEGORY_META[selectedNode.category].label}
                 </span>
-                <h3 style={{ margin: "4px 0 0 0", fontSize: 16 }}>{selectedNode.title}</h3>
+                <H3 style={{ margin: "4px 0 0 0", fontSize: 16 }}>{selectedNode.title}</H3>
               </div>
 
               {selectedNode.targetModule && (
@@ -363,9 +364,9 @@ export default function DataLineageView({
                   <strong style={{ fontSize: 12, display: "block", marginBottom: 5 }}>Beteiligte Dateien:</strong>
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     {selectedNode.files.map((f) => (
-                      <code key={f} style={{ fontSize: 11, background: "#f1f5f9", padding: "4px 7px", borderRadius: 5, wordBreak: "break-all" }}>
+                      <Code key={f} style={{ fontSize: 11, background: "#f1f5f9", padding: "4px 7px", borderRadius: 5, wordBreak: "break-all" }}>
                         {f}
-                      </code>
+                      </Code>
                     ))}
                   </div>
                 </div>

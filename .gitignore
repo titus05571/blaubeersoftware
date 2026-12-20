@@ -12,6 +12,7 @@ apps/desktop-cockpit/out/
 apps/desktop-cockpit/release/
 services/simulation-engine/build/
 services/simulation-engine/dist/
+workspace-data/02-processed/raw-parquet/
 *.spec
 
 # Gebuendeltes lokales KI-Modell & llama.cpp Binaries (~5,2 GB!)
@@ -28,14 +29,12 @@ __pycache__/
 .ruff_cache/
 .ipynb_checkpoints/
 
-# Grosse SMARD-Rohdaten ignorieren (kleine Konfig- & Kosten-CSVs aber erlauben!)
-workspace-data/01-raw/*.csv
-!workspace-data/01-raw/studienziele.csv
-!workspace-data/01-raw/smard_installierte_leistung.csv
-!workspace-data/01-raw/costs_*_software_speicher*.csv
-
 # Betriebssystem & lokale Umgebungsvariablen
 .DS_Store
 Thumbs.db
 .env
 .env.local
+
+#OpenAI API Key
+opencode.jsonc
+blaubeersoftware.rar

@@ -6,6 +6,7 @@
     "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
+    "test": "node --test test/*.test.mjs",
     "dist": "electron-vite build && electron-builder --win"
   },
 

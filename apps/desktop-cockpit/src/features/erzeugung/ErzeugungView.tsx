@@ -1,3 +1,4 @@
+import { Code, H2, HTMLTable } from "@blueprintjs/core";
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import ScenarioBadge from "../../components/layout/ScenarioBadge";
 import type { ScenarioRecord } from "../scenario-studio/ScenarioStudioView";
@@ -213,7 +214,7 @@ export default function ErzeugungView({
     <div style={{ padding: "12px 20px", height: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, overflow: "hidden" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, flexShrink: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <h2 style={{ margin: 0, fontSize: 17 }}>Erzeugung</h2>
+          <H2 style={{ margin: 0, fontSize: 17 }}>Erzeugung</H2>
           <ScenarioBadge scenario={scenario} onEditInStudio={onEditInStudio} />
         </div>
 
@@ -293,7 +294,7 @@ export default function ErzeugungView({
           <strong style={{ display: "block", marginBottom: 6, fontSize: 13 }}>
             Skalierungsfaktoren &amp; Vergleich mit Studienziele ({studyYear})
           </strong>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
+          <HTMLTable style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
             <thead>
               <tr style={{ borderBottom: "2px solid #e2e8f0", textAlign: "left", color: "#475569" }}>
                 <th style={{ padding: 4 }}>Anlage</th>
@@ -359,7 +360,7 @@ export default function ErzeugungView({
                 );
               })}
             </tbody>
-          </table>
+          </HTMLTable>
         </div>
 
         <div style={{ ...CARD, maxHeight: 222, display: "flex", flexDirection: "column", overflow: "hidden" }}>
@@ -430,11 +431,11 @@ export default function ErzeugungView({
                   );
                 })}
                 <div style={{ fontSize: 10, color: "#64748b" }}>
-                  Hellblau = Min–Max aus <code>Studienziele</code> · Strich = Mittel · Lila Punkt = Dein Szenario
+                  Hellblau = Min–Max aus <Code>Studienziele</Code> · Strich = Mittel · Lila Punkt = Dein Szenario
                 </div>
               </div>
             ) : (
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
+              <HTMLTable style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
                 <thead>
                   <tr style={{ borderBottom: "2px solid #e2e8f0", textAlign: "left", color: "#475569" }}>
                     <th style={{ padding: 4 }}>Wetterjahr</th>
@@ -457,7 +458,7 @@ export default function ErzeugungView({
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </HTMLTable>
             )}
           </div>
         </div>

@@ -4,7 +4,13 @@
   "version": "3.9.0",
   "scripts": {
     "dev": "npm --prefix apps/desktop-cockpit run dev",
+    "lint": "eslint \"apps/desktop-cockpit/**/*.{ts,tsx}\"",
     "build:python": ".\\services\\simulation-engine\\.venv\\Scripts\\pyinstaller.exe --noconfirm --onedir --name blaubeer-engine --paths services/simulation-engine/src --collect-all duckdb --collect-all polars services/simulation-engine/src/simulation_engine/main.py --distpath services/simulation-engine/dist --workpath services/simulation-engine/build",
     "build": "npm run build:python && npm --prefix apps/desktop-cockpit run dist"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "typescript-eslint": "^8.76.0"
   }
 }

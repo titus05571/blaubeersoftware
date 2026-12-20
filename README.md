@@ -18,7 +18,7 @@ Vollständig lokal ausführbare Desktop-Plattform zur deterministischen Simulati
 | Desktop & UI | Electron, React 18, TypeScript, Vite (`electron-vite`), Blueprint.js, D3 & HTML5 Dual-Canvas |
 | Backend Sidecar | Python, FastAPI, Uvicorn |
 | Data & Compute | DuckDB, Polars, NumPy, Apache Parquet |
-| Packaging | Electron-Builder & PyInstaller (Standalone Windows `.exe` & NSIS Setup-Installer) |
+| Packaging | Electron-Builder & PyInstaller (Standalone Windows `.exe`) |
 
 ## Projektstruktur
 
@@ -28,10 +28,15 @@ blaubeersoftware/
 ├── services/simulation-engine/ # FastAPI, Polars-Ingest, DuckDB & Simulationsmodelle
 └── workspace-data/
     ├── 01-raw/                 # SMARD-CSVs, 01_Netzlast.csv, studienziele.csv, costs_*.csv
-    ├── 02-processed/           # Komprimierte 15-Min-Parquet-Zeitreihen & blaubeer.duckdb
+    ├── 02-processed/           # Rohdaten-Parquets, 15-Min-Zeitreihen & blaubeer.duckdb
     ├── 04-scenarios/           # Gespeicherte Szenario-Snapshots (JSON)
     └── 05-exports/             # Exportierte Ergebnis- und Kosten-CSVs
 ```
+
+Alle CSV-Dateien aus `01-raw/` werden beim Start automatisch als Parquet-Dateien
+mit derselben Unterordnerstruktur nach `02-processed/raw-parquet/` gespiegelt.
+Geänderte CSV-Dateien werden beim nächsten Zugriff neu konvertiert; die Engine
+liest die Rohdaten für Berechnungen aus diesen Parquet-Dateien.
 
 ## Quickstart
 

@@ -7,42 +7,73 @@ import { join, resolve } from 'path'
 let pyProcess: ChildProcess | null = null
 let engineBaseUrl = ''
 
-function findFreePort(): Promise<number> {
-  return new Promise((resolvePort, reject) => {
+async function isEngineAvailable(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url + '/health')
+    if (!res.ok) return false
+    const health = await res.json() as { status?: unknown; smard_loaded?: unknown }
+    return health.status === 'ok' && typeof health.smard_loaded === 'boolean'
+  } catch {
+    return false
+  }
+}
+
+function isPortAvailable(port: number): Promise<boolean> {
+  return new Promise((resolvePort) => {
     const server = createServer()
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address()
-      const port = typeof addr === 'object' && addr ? addr.port : 8000
-      server.close(() => resolvePort(port))
+    server.once('error', () => resolvePort(false))
+    server.listen(port, '127.0.0.1', () => {
+      server.close(() => resolvePort(true))
     })
-    server.on('error', reject)
   })
 }
 
-async function waitForHealth(url: string, timeoutMs = 15000): Promise<void> {
+async function waitForHealth(url: string, child: ChildProcess, timeoutMs = 60000): Promise<void> {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(url + '/health')
-      if (res.ok) return
-    } catch {
-      // Python startet noch...
+    if (await isEngineAvailable(url)) return
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error('Python-Service wurde beim Start beendet. Siehe Python-Log für Details.')
     }
     await new Promise((r) => setTimeout(r, 150))
   }
   throw new Error('Python-Service hat nicht rechtzeitig geantwortet.')
 }
 
+async function waitForExistingEngineOrFreePort(url: string, port: number, timeoutMs = 60000): Promise<boolean> {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (await isEngineAvailable(url)) return true
+    if (await isPortAvailable(port)) return false
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  throw new Error('Port ' + String(port) + ' bleibt belegt, aber die Simulation-Engine antwortet nicht.')
+}
+
 export async function startPythonSidecar(extraEnv: Record<string, string> = {}): Promise<string> {
-  const port = await findFreePort()
+  const port = app.isPackaged ? 8001 : 8000
   engineBaseUrl = 'http://127.0.0.1:' + String(port)
 
+  if (await isEngineAvailable(engineBaseUrl)) {
+    console.info('[Python] Verwende laufende Engine auf ' + engineBaseUrl)
+    return engineBaseUrl
+  }
+
+  if (!(await isPortAvailable(port))) {
+    const engineReady = await waitForExistingEngineOrFreePort(engineBaseUrl, port)
+    if (engineReady) {
+      console.info('[Python] Verwende laufende Engine auf ' + engineBaseUrl)
+      return engineBaseUrl
+    }
+  }
+
+  let engineProcess: ChildProcess
   if (app.isPackaged) {
     const exeName = process.platform === 'win32' ? 'blaubeer-engine.exe' : 'blaubeer-engine'
     const engineExe = join(process.resourcesPath, 'engine', exeName)
     const packagedDataDir = join(process.resourcesPath, 'workspace-data')
 
-    pyProcess = spawn(engineExe, ['--port', String(port)], {
+    engineProcess = spawn(engineExe, ['--port', String(port)], {
       env: { ...process.env, ...extraEnv, BLAUBEER_DATA_DIR: packagedDataDir },
       windowsHide: true,
       shell: false
@@ -64,19 +95,25 @@ export async function startPythonSidecar(extraEnv: Record<string, string> = {}):
           ? unixPython
           : 'python3'
 
-    pyProcess = spawn(pythonBin, ['-m', 'simulation_engine.main', '--port', String(port)], {
+    engineProcess = spawn(pythonBin, ['-m', 'simulation_engine.main', '--port', String(port)], {
       cwd: srcDir,
       env: { ...process.env, ...extraEnv, PYTHONPATH: srcDir, BLAUBEER_DATA_DIR: devDataDir },
       windowsHide: true,
       shell: false
     })
   }
+  pyProcess = engineProcess
 
-  pyProcess.stderr?.on('data', (chunk) => {
+  engineProcess.stderr?.on('data', (chunk) => {
     console.error('[Python]', chunk.toString())
   })
 
-  await waitForHealth(engineBaseUrl)
+  try {
+    await waitForHealth(engineBaseUrl, engineProcess)
+  } catch (error) {
+    stopPythonSidecar()
+    throw error
+  }
   return engineBaseUrl
 }
 

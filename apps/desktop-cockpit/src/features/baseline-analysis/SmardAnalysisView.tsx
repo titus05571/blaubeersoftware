@@ -1,3 +1,4 @@
+import { Code, H2 } from "@blueprintjs/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import * as d3 from "d3";
 import {
@@ -105,7 +106,6 @@ const INPUT_STYLE: React.CSSProperties = {
 export default function SmardAnalysisView({
   engineUrl,
   width = 900,
-  height = 450,
   marginTop = 30,
   marginRight = 30,
   marginBottom = 60,
@@ -122,10 +122,9 @@ export default function SmardAnalysisView({
   const [rawData, setRawData] = useState<DbBinaryData | null>(null);
   const [notLoadedYet, setNotLoadedYet] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [ingesting, setIngesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [nuclearRuleEnabled, setNuclearRuleEnabled] = useState(true);
+  const [nuclearRuleEnabled] = useState(true);
   const [basis, setBasis] = useState<ReferenceBasis>("consumption");
   const [aggregation, setAggregation] = useState<AggregationLevel>("raw");
   const [smoothing, setSmoothing] = useState<SmoothingWindow>("none");
@@ -216,7 +215,7 @@ export default function SmardAnalysisView({
     if (!chartCtx || !overlayCtx) return;
 
     const { series, shares, yAxisMax, selectedRenewable, smoothedShares, activeCarrierIndices } = model;
-    const { times, ends, coverageEnds, segmentIds, isolated, totals, renewableCarriers, nuclearFilled, count } = series;
+    const { times, ends, coverageEnds, segmentIds, isolated, totals, renewableCarriers, count } = series;
 
     let cssWidth = 1;
     let cssHeight = 1;
@@ -1115,7 +1114,7 @@ export default function SmardAnalysisView({
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12, marginBottom: 12 }}>
-        <h2 style={{ margin: 0 }}>Anteil erneuerbarer Energien {basisTitle}</h2>
+        <H2 style={{ margin: 0 }}>Anteil erneuerbarer Energien {basisTitle}</H2>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {rawData?.hasConsumption && (
@@ -1144,7 +1143,7 @@ export default function SmardAnalysisView({
         <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: 10, padding: 20, marginBottom: 16 }}>
           <strong>Noch keine Parquet-Daten in DuckDB vorhanden.</strong>
           <p style={{ margin: "8px 0 12px", color: "#475569", fontSize: 13 }}>
-            Lege deine CSV-Dateien in <code>workspace-data/01-raw/</code> ab und starte den Import:
+            Lege deine CSV-Dateien in <Code>workspace-data/01-raw/</Code> oder einem Unterordner ab und starte den Import:
           </p>
           <button type="button" onClick={handleIngest} style={{ ...BTN_STYLE, background: "#2563eb", color: "#fff", fontWeight: 600 }}>
             Jetzt aus 01-raw/ importieren
