@@ -37,9 +37,9 @@ class RawParquetCacheSync:
     removed_sources: tuple[Path, ...]
 
 
-def _read_manifest() -> dict[str, dict[str, int]]:
+def _read_manifest(manifest_path: Path = MANIFEST_PATH) -> dict[str, dict[str, int]]:
     try:
-        value = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        value = json.loads(manifest_path.read_text(encoding="utf-8"))
         if isinstance(value, dict):
             return value
     except (OSError, json.JSONDecodeError):
@@ -70,37 +70,53 @@ def _source_metadata(csv_path: Path) -> dict[str, int]:
 def ensure_raw_parquet_cache() -> RawParquetCacheSync:
     """Convert all raw CSVs to mirrored Parquet files and refresh changed inputs."""
     with _CACHE_SYNC_LOCK:
-        return _ensure_raw_parquet_cache()
+        return _ensure_raw_parquet_cache(RAW_DIR, RAW_PARQUET_DIR, MANIFEST_PATH)
 
 
 def raw_parquet_path(csv_path: Path) -> Path:
     """Return the up-to-date cache file corresponding to one raw CSV input."""
     source = Path(csv_path)
-    relative = source.relative_to(RAW_DIR)
+    try:
+        relative = source.relative_to(RAW_DIR)
+        raw_dir = RAW_DIR
+        cache_dir = RAW_PARQUET_DIR
+    except ValueError:
+        # Also support alternate workspace roots used by tests and embedded engines.
+        raw_dir = next((parent for parent in source.parents if parent.name == RAW_DIR.name), None)
+        if raw_dir is None:
+            raise ValueError(f"{source} liegt nicht unter einem {RAW_DIR.name}-Verzeichnis.")
+        relative = source.relative_to(raw_dir)
+        cache_dir = raw_dir.parent / PROCESSED_DIR.name / "raw-parquet"
+    manifest_path = cache_dir / "_manifest.json"
     key = relative.as_posix()
-    parquet_path = (RAW_PARQUET_DIR / relative).with_suffix(".parquet")
+    parquet_path = (cache_dir / relative).with_suffix(".parquet")
     metadata = _source_metadata(source)
 
-    if not parquet_path.is_file() or _read_manifest().get(key) != metadata:
-        ensure_raw_parquet_cache()
+    if not parquet_path.is_file() or _read_manifest(manifest_path).get(key) != metadata:
+        with _CACHE_SYNC_LOCK:
+            _ensure_raw_parquet_cache(raw_dir, cache_dir, manifest_path)
     if not parquet_path.is_file():
         raise FileNotFoundError(f"Parquet-Cache fuer {source.name} konnte nicht erstellt werden.")
     return parquet_path
 
 
-def _ensure_raw_parquet_cache() -> RawParquetCacheSync:
-    if not RAW_DIR.exists():
+def _ensure_raw_parquet_cache(
+    raw_dir: Path = RAW_DIR,
+    cache_dir: Path = RAW_PARQUET_DIR,
+    manifest_path: Path = MANIFEST_PATH,
+) -> RawParquetCacheSync:
+    if not raw_dir.exists():
         return RawParquetCacheSync({}, (), ())
 
-    csv_paths = sorted(RAW_DIR.rglob("*.csv"))
-    previous_manifest = _read_manifest()
+    csv_paths = sorted(raw_dir.rglob("*.csv"))
+    previous_manifest = _read_manifest(manifest_path)
     current_manifest: dict[str, dict[str, int]] = {}
     csv_to_parquet: dict[Path, Path] = {}
     converted_sources: list[Path] = []
 
     for csv_path in csv_paths:
-        relative = csv_path.relative_to(RAW_DIR)
-        parquet_path = (RAW_PARQUET_DIR / relative).with_suffix(".parquet")
+        relative = csv_path.relative_to(raw_dir)
+        parquet_path = (cache_dir / relative).with_suffix(".parquet")
         key = relative.as_posix()
         metadata = _source_metadata(csv_path)
         current_manifest[key] = metadata
@@ -127,26 +143,26 @@ def _ensure_raw_parquet_cache() -> RawParquetCacheSync:
         converted_sources.append(csv_path)
 
     removed_sources = tuple(
-        RAW_DIR / Path(key)
+        raw_dir / Path(key)
         for key in previous_manifest
         if key not in current_manifest
     )
 
     expected_parquets = {path.resolve() for path in csv_to_parquet.values()}
-    if RAW_PARQUET_DIR.exists():
-        for cached_path in RAW_PARQUET_DIR.rglob("*.parquet"):
+    if cache_dir.exists():
+        for cached_path in cache_dir.rglob("*.parquet"):
             if cached_path.resolve() not in expected_parquets:
                 cached_path.unlink(missing_ok=True)
 
     if current_manifest != previous_manifest:
-        RAW_PARQUET_DIR.mkdir(parents=True, exist_ok=True)
-        temporary_manifest = _temporary_sibling_path(MANIFEST_PATH)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        temporary_manifest = _temporary_sibling_path(manifest_path)
         try:
             temporary_manifest.write_text(
                 json.dumps(current_manifest, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-            _replace_with_retry(temporary_manifest, MANIFEST_PATH)
+            _replace_with_retry(temporary_manifest, manifest_path)
         finally:
             temporary_manifest.unlink(missing_ok=True)
 

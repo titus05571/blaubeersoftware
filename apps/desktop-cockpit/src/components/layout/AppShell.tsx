@@ -114,7 +114,7 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
 
   const activeScenario = scenarios.find((s) => s.params.scenario_id === activeScenarioId) ?? scenarios[0];
 
-  const handleSaved = (saved: ScenarioRecord) => {
+  const handleSaved = useCallback((saved: ScenarioRecord) => {
     setScenarios((prev) => {
       const idx = prev.findIndex((x) => x.params.scenario_id === saved.params.scenario_id);
       if (idx >= 0) {
@@ -125,7 +125,7 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
       return [...prev, saved];
     });
     setActiveScenarioId(saved.params.scenario_id);
-  };
+  }, []);
 
   const handleDeleted = (deletedId: string) => {
     setScenarios((prev) => {

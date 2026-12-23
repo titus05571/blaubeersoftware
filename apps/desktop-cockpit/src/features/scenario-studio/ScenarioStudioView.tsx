@@ -88,7 +88,6 @@ export type ScenarioResult = {
   cost_eur_per_mwh: number;
   generation_economics?: GenerationEconomics;
   generation_split_twh: { pv: number; wind_onshore: number; wind_offshore: number; bio_hydro: number };
-  triangle_scores?: { climate: number; security: number; economy: number };
   verbrauch?: {
     gesamt_twh?: number;
     lastspitze_gw?: number;
@@ -558,10 +557,31 @@ export default function ScenarioStudioView({
         co2_price_eur_per_ton: co2Price,
         wacc_pct: wacc,
       };
+      const liveSystemCostBn = liveSim && generationEconomics && generationEconomics.available !== false
+        ? liveSim.sim.costs.totalSystemFlexAndBackupAnnualBnEur + generationEconomics.generation_total_cost_bn
+        : null;
+      const requestBody = {
+        ...payload,
+        ...(liveSim ? {
+          studio_metrics: {
+            total_demand_twh: liveSim.sim.totalDemandTwh,
+            usable_ee_share_pct: liveSim.sim.usableEeSharePct,
+            curtailment_twh: liveSim.sim.curtailedTwh,
+            unserved_gwh: liveSim.sim.unservedDeficitTwh * 1000,
+            lol_hours: liveSim.lolHours,
+            ...(liveSystemCostBn !== null ? {
+              system_total_cost_bn: liveSystemCostBn,
+              cost_eur_per_mwh: liveSim.sim.totalDemandTwh > 0
+                ? (liveSystemCostBn * 1000) / liveSim.sim.totalDemandTwh
+                : 0,
+            } : {}),
+          },
+        } : {}),
+      };
       const res = await fetch(engineUrl + "/scenarios/simulate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(requestBody),
       });
       const saved: ScenarioRecord = await res.json();
 

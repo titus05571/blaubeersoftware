@@ -17,6 +17,16 @@ from simulation_engine.ingestion.raw_parquet import raw_parquet_path
 SCENARIOS_DIR = DATA_DIR / "04-scenarios"
 
 
+class StudioSimulationMetrics(BaseModel):
+    total_demand_twh: float
+    usable_ee_share_pct: float
+    curtailment_twh: float
+    unserved_gwh: float
+    lol_hours: float
+    system_total_cost_bn: float | None = None
+    cost_eur_per_mwh: float | None = None
+
+
 class ScenarioInput(BaseModel):
     scenario_id: str
     name: str
@@ -52,6 +62,7 @@ class ScenarioInput(BaseModel):
     dsm_window_hours: float = 24.0
     dsm_rebound_factor: float = 1.0
     wacc_pct: float = 6.0
+    studio_metrics: StudioSimulationMetrics | None = None
 
 
 DEFAULT_PRESETS: list[ScenarioInput] = [
@@ -133,6 +144,23 @@ def _annuity(wacc_pct: float, lifetime: float) -> float:
         return 1.0 / n
     q = (1.0 + i) ** n
     return (i * q) / (q - 1.0)
+
+
+def _merge_studio_metrics(result: dict, metrics: StudioSimulationMetrics) -> dict:
+    studio_metrics = metrics.model_dump()
+    result = {
+        **result,
+        "total_demand_twh": studio_metrics["total_demand_twh"],
+        "ee_share_pct": studio_metrics["usable_ee_share_pct"],
+        "curtailment_twh": studio_metrics["curtailment_twh"],
+        "unserved_gwh": studio_metrics["unserved_gwh"],
+        "lol_hours": studio_metrics["lol_hours"],
+    }
+    if studio_metrics["system_total_cost_bn"] is not None:
+        result["system_total_cost_bn"] = studio_metrics["system_total_cost_bn"]
+    if studio_metrics["cost_eur_per_mwh"] is not None:
+        result["cost_eur_per_mwh"] = studio_metrics["cost_eur_per_mwh"]
+    return result
 
 
 def _load_real_netzlast_profile() -> np.ndarray:
@@ -362,18 +390,17 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
     )
 
     total_actual_mwh = float(np.sum(demand))
-    ee_share_pct = max(0.0, min(100.0, ((total_actual_mwh - unserved) / max(1.0, total_actual_mwh)) * 100.0))
     lol_hours = lol_q * dt
 
-    target_goal = 95.0 if p.target_year >= 2045 else 80.0
-    climate_score = min(100.0, (ee_share_pct / target_goal) * 85.0 + (15.0 if ee_share_pct >= target_goal else 0.0))
-    security_score = max(0.0, 100.0 - lol_hours * 2.0)
     system_total_cost_bn = total_cost_bn + gen_econ["generation_total_cost_bn"]
     cost_per_mwh = (system_total_cost_bn * 1000.0) / max(1.0, total_actual_mwh / 1e6)
-    economy_score = max(10.0, min(100.0, 100.0 - system_total_cost_bn * 1.4))
+    total_demand_twh = total_actual_mwh / 1e6
+    renewable_generated_twh = sum(annual_gen_mwh.values()) / 1e6
+    renewable_used_twh = max(0.0, renewable_generated_twh - curt / 1e6)
+    ee_share_pct = min(100.0, renewable_used_twh / max(0.001, total_demand_twh) * 100.0)
 
     return {
-        "total_demand_twh": round(total_actual_mwh / 1e6, 1),
+        "total_demand_twh": round(total_demand_twh, 1),
         "ee_share_pct": round(ee_share_pct, 1),
         "curtailment_twh": round(curt / 1e6, 1),
         "backup_twh": round(unserved / 1e6, 1),
@@ -395,18 +422,16 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
             "wind_offshore": round(float(np.sum(gen_woff)) / 1e6, 1),
             "bio_hydro": round(float(np.sum(gen_bh)) / 1e6, 1),
         },
-        "triangle_scores": {
-            "climate": round(climate_score, 1),
-            "security": round(security_score, 1),
-            "economy": round(economy_score, 1),
-        },
     }
 
 
 def save_and_run_scenario(params: ScenarioInput) -> dict:
     result = simulate_scenario_15min(params)
+    if params.studio_metrics is not None:
+        result = _merge_studio_metrics(result, params.studio_metrics)
     SCENARIOS_DIR.mkdir(parents=True, exist_ok=True)
-    record = {"params": params.model_dump(), "result": result}
+    scenario_params = params.model_dump(exclude={"studio_metrics"})
+    record = {"params": scenario_params, "result": result}
     (SCENARIOS_DIR / (params.scenario_id + ".json")).write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
     with get_db() as con:
@@ -421,7 +446,7 @@ def save_and_run_scenario(params: ScenarioInput) -> dict:
                 params.name,
                 params.target_year,
                 params.is_preset,
-                json.dumps(params.model_dump(), ensure_ascii=False),
+                json.dumps(scenario_params, ensure_ascii=False),
                 json.dumps(result, ensure_ascii=False),
             ],
         )
@@ -439,8 +464,16 @@ def ensure_default_scenarios() -> None:
 def list_all_scenarios() -> list[dict]:
     ensure_default_scenarios()
     with get_db() as con:
-        rows = con.execute("SELECT params_json, result_json FROM scenarios ORDER BY is_preset DESC, target_year ASC, name ASC").fetchall()
-    return [{"params": ScenarioInput(**json.loads(r[0])).model_dump(), "result": json.loads(r[1])} for r in rows]
+        rows = con.execute(
+            "SELECT params_json, result_json FROM scenarios ORDER BY is_preset DESC, target_year ASC, name ASC"
+        ).fetchall()
+    return [
+        {
+            "params": ScenarioInput(**json.loads(row[0])).model_dump(exclude={"studio_metrics"}),
+            "result": json.loads(row[1]),
+        }
+        for row in rows
+    ]
 
 
 def delete_scenario_by_id(scenario_id: str) -> None:

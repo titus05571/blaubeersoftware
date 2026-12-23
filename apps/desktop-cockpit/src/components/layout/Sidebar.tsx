@@ -9,8 +9,7 @@ export type ModuleId =
   | "erzeugung"
   | "netzlast"
   | "dunkelflaute"
-  | "scenario-studio"
-;
+  | "scenario-studio";
 
 type MenuItem = {
   id: ModuleId;

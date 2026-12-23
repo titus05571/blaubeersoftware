@@ -227,8 +227,9 @@ class WeatherYearIntegrationTests(unittest.TestCase):
         self.assertTrue(
             {"dashboard", "analyse", "scenario-studio", "erzeugung", "netzlast", "dunkelflaute"}.issubset(module_targets)
         )
+        self.assertNotIn("scenario-ranking", module_targets)
         self.assertIn(
-            {"from": "raw_generation_costs", "to": "mod_scenario_studio", "label": "Bestand, Ziele, Kosten, Validierung"},
+            {"from": "ds_raw_parquet", "to": "mod_scenario_studio", "label": "Kosten, Parameter, Profile und Netzlast"},
             graph["edges"],
         )
 

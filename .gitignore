@@ -35,6 +35,3 @@ Thumbs.db
 .env
 .env.local
 
-#OpenAI API Key
-opencode.jsonc
-blaubeersoftware.rar

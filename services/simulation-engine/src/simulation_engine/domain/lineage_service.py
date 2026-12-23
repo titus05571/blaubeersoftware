@@ -469,7 +469,8 @@ def build_live_lineage_graph() -> dict:
     if ms4_node["status"] == "READY" and missing_years:
         ms4_node["status"] = "STALE"
     ms4_node["subtitle"] = str(len(current_weather_years)) + "/10 Wetterjahre 2016–2025 · " + f"{ms4_rows:,}".replace(",", ".") + " Zeilen"
-    nodes.extend([smard_node, ms4_node, _database_node()])
+    database_node = _database_node()
+    nodes.extend([smard_node, ms4_node, database_node])
 
     module_nodes = [
         _module_node("mod_analyse", "Anteil EE (Ist-Analyse)", "Zeitreihen aus SMARD", 0, "analyse", ["SmardAnalysisView.tsx"], [smard_node]),

@@ -47,12 +47,12 @@
     "verbrauch_flex_anteil": null
   },
   "result": {
-    "total_demand_twh": 618.4,
-    "ee_share_pct": 83.6,
-    "curtailment_twh": 24.0,
+    "total_demand_twh": 618.400000000003,
+    "ee_share_pct": 84.5,
+    "curtailment_twh": 18.533876901301472,
     "backup_twh": 101.2,
-    "unserved_gwh": 101203.93,
-    "lol_hours": 3013.0,
+    "unserved_gwh": 55780.20826306808,
+    "lol_hours": 2424.25,
     "peak_backup_gw": 82.3,
     "max_dunkelflaute_twh": 15.41,
     "storage_supplied_twh": 45.7,
@@ -69,7 +69,23 @@
     "triangle_scores": {
       "climate": 100.0,
       "security": 0.0,
-      "economy": 67.6
+      "economy": 78.2
+    },
+    "studio_usable_ee_share_pct": 84.51677543902835,
+    "unserved_share_pct": 9.02,
+    "triangle_score_details": {
+      "climate": {
+        "renewable_share_pct": 84.52,
+        "target_pct": 80.0
+      },
+      "security": {
+        "lol_hours": 2424.25,
+        "unserved_share_pct": 9.02
+      },
+      "economy": {
+        "cost_eur_per_mwh": 37.4,
+        "reference_cost_eur_per_mwh": 30.7
+      }
     }
   }
 }
