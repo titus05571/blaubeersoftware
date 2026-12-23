@@ -73,6 +73,21 @@ def ensure_raw_parquet_cache() -> RawParquetCacheSync:
         return _ensure_raw_parquet_cache()
 
 
+def raw_parquet_path(csv_path: Path) -> Path:
+    """Return the up-to-date cache file corresponding to one raw CSV input."""
+    source = Path(csv_path)
+    relative = source.relative_to(RAW_DIR)
+    key = relative.as_posix()
+    parquet_path = (RAW_PARQUET_DIR / relative).with_suffix(".parquet")
+    metadata = _source_metadata(source)
+
+    if not parquet_path.is_file() or _read_manifest().get(key) != metadata:
+        ensure_raw_parquet_cache()
+    if not parquet_path.is_file():
+        raise FileNotFoundError(f"Parquet-Cache fuer {source.name} konnte nicht erstellt werden.")
+    return parquet_path
+
+
 def _ensure_raw_parquet_cache() -> RawParquetCacheSync:
     if not RAW_DIR.exists():
         return RawParquetCacheSync({}, (), ())
@@ -116,6 +131,12 @@ def _ensure_raw_parquet_cache() -> RawParquetCacheSync:
         for key in previous_manifest
         if key not in current_manifest
     )
+
+    expected_parquets = {path.resolve() for path in csv_to_parquet.values()}
+    if RAW_PARQUET_DIR.exists():
+        for cached_path in RAW_PARQUET_DIR.rglob("*.parquet"):
+            if cached_path.resolve() not in expected_parquets:
+                cached_path.unlink(missing_ok=True)
 
     if current_manifest != previous_manifest:
         RAW_PARQUET_DIR.mkdir(parents=True, exist_ok=True)

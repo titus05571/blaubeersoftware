@@ -8,14 +8,15 @@ Legacy rest_mwh/rest_twh still include WP; use rest_ohne_wp_* for the new split.
 from __future__ import annotations
 
 import calendar
-import csv
 import math
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
+import polars as pl
 from fastapi import APIRouter, HTTPException, Query
 from simulation_engine.config import RAW_DIR
+from simulation_engine.ingestion.raw_parquet import raw_parquet_path
 
 router = APIRouter(prefix="/verbrauch", tags=["Stromverbrauch"])
 FOLDER = RAW_DIR / "Verbrauch"
@@ -33,14 +34,9 @@ def intervals(year: int) -> int:
     return (366 if calendar.isleap(year) else 365) * 96
 
 
-def _delimiter(header: str) -> str:
-    for sep in (";", "\t", ","):
-        if sep in header:
-            return sep
-    raise ValueError("CSV-Trennzeichen im Kopf nicht erkannt.")
-
-
-def _number(raw: str) -> float:
+def _number(raw: str | None) -> float:
+    if raw is None:
+        raise ValueError("Ungueltiger Zahlenwert: leer")
     t = raw.strip().replace("\u00a0", "").replace("\u202f", "").replace(" ", "")
     if "," in t:
         t = t.replace(".", "").replace(",", ".")
@@ -50,7 +46,9 @@ def _number(raw: str) -> float:
     return result
 
 
-def _fraction(raw: str) -> float:
+def _fraction(raw: str | None) -> float:
+    if raw is None:
+        raise ValueError("Anteil darf nicht leer sein.")
     s = raw.strip()
     v = _number(s[:-1]) / 100 if s.endswith("%") else _number(s)
     if not 0 <= v <= 1:
@@ -58,14 +56,10 @@ def _fraction(raw: str) -> float:
     return v
 
 
-def _open_table(path: Path):
-    """Return a context-managed file; caller owns it."""
-    return path.open("r", encoding="utf-8-sig", newline="")
-
-
 def _signature(path: Path):
-    st = path.stat()
-    return str(path), st.st_mtime_ns, st.st_size
+    cached_path = raw_parquet_path(path)
+    st = cached_path.stat()
+    return str(cached_path), st.st_mtime_ns, st.st_size
 
 
 @lru_cache(maxsize=4)
@@ -75,35 +69,29 @@ def _read_profiles(path_text: str, mtime_ns: int, size: int, target_year: int):
         raise ValueError("Zieljahr muss 2030 oder 2045 sein.")
     keys = [(y, s) for y in YEARS for s in ("Max", "Min", "Mittel")]
     expected = [f"{y}_{s}_{target_year}_MWh" for y, s in keys]
+    raw_table = pl.read_parquet(path)
+    header = [column.strip().casefold() for column in raw_table.columns]
+    if len(header) != len(set(header)):
+        raise ValueError("Doppelte Spaltennamen in " + path.name)
+    missing = [c for c in expected if c.casefold() not in header]
+    if missing:
+        raise ValueError("Fehlende Verbrauchsspalten: " + ", ".join(missing))
+    indices = [header.index(c.casefold()) for c in expected]
     result = {key: [] for key in keys}
-    with _open_table(path) as f:
-        first = f.readline()
-        f.seek(0)
-        reader = csv.reader(f, delimiter=_delimiter(first))
-        header = [s.strip().casefold() for s in next(reader)]
-        if len(header) != len(set(header)):
-            raise ValueError("Doppelte Spaltennamen in " + path.name)
-        missing = [c for c in expected if c.casefold() not in header]
-        if missing:
-            raise ValueError("Fehlende Verbrauchsspalten: " + ", ".join(missing))
-        indices = [header.index(c.casefold()) for c in expected]
-        for row_idx, row in enumerate(reader):
-            if not row:
-                raise ValueError(f"Leere CSV-Zeile {row_idx + 2}.")
-            if len(row) != len(header):
-                raise ValueError(f"CSV-Zeile {row_idx + 2}: falsche Spaltenanzahl.")
-            for key, idx, name in zip(keys, indices, expected):
-                raw = row[idx].strip()
-                if row_idx >= intervals(key[0]):
-                    if raw:
-                        raise ValueError(f"{name}: Wert nach Jahresende, Zeile {row_idx + 2}.")
-                    continue
-                if not raw:
-                    raise ValueError(f"{name}: fehlender Wert, Zeile {row_idx + 2}.")
-                try:
-                    result[key].append(_number(raw))
-                except ValueError as exc:
-                    raise ValueError(f"{name}, Zeile {row_idx + 2}: {exc}") from exc
+    for row_idx, row in enumerate(raw_table.iter_rows()):
+        for key, idx, name in zip(keys, indices, expected):
+            cell = row[idx]
+            value = "" if cell is None else str(cell).strip()
+            if row_idx >= intervals(key[0]):
+                if value:
+                    raise ValueError(f"{name}: Wert nach Jahresende, Zeile {row_idx + 2}.")
+                continue
+            if not value:
+                raise ValueError(f"{name}: fehlender Wert, Zeile {row_idx + 2}.")
+            try:
+                result[key].append(_number(value))
+            except ValueError as exc:
+                raise ValueError(f"{name}, Zeile {row_idx + 2}: {exc}") from exc
     for (year, scenario), values in result.items():
         if len(values) != intervals(year):
             raise ValueError(f"{year}/{scenario}: {len(values)} statt {intervals(year)} Werte.")
@@ -123,18 +111,15 @@ def load_profiles(target_year: int):
 @lru_cache(maxsize=4)
 def _read_parameters(path_text: str, mtime_ns: int, size: int):
     result = {}
-    with _open_table(Path(path_text)) as f:
-        first = f.readline()
-        f.seek(0)
-        reader = csv.DictReader(f, delimiter=_delimiter(first))
-        if reader.fieldnames != ["zieljahr", "szenario", "ev_anteil", "flex_anteil"]:
-            raise ValueError("ev_parameter.csv: Kopf muss zieljahr;szenario;ev_anteil;flex_anteil lauten.")
-        for row in reader:
-            y = int(row["zieljahr"])
-            s = row["szenario"].strip().capitalize()
-            if y not in TARGETS or s not in TARGETS[y] or (y, s) in result:
-                raise ValueError("EV-Parameter: unbekanntes oder doppeltes Szenario.")
-            result[(y, s)] = (_fraction(row["ev_anteil"]), _fraction(row["flex_anteil"]))
+    raw_table = pl.read_parquet(Path(path_text))
+    if raw_table.columns != ["zieljahr", "szenario", "ev_anteil", "flex_anteil"]:
+        raise ValueError("ev_parameter.csv: Kopf muss zieljahr;szenario;ev_anteil;flex_anteil lauten.")
+    for row in raw_table.iter_rows(named=True):
+        y = int(row["zieljahr"])
+        s = row["szenario"].strip().capitalize()
+        if y not in TARGETS or s not in TARGETS[y] or (y, s) in result:
+            raise ValueError("EV-Parameter: unbekanntes oder doppeltes Szenario.")
+        result[(y, s)] = (_fraction(row["ev_anteil"]), _fraction(row["flex_anteil"]))
     if set(result) != {(y, s) for y in TARGETS for s in TARGETS[y]}:
         raise ValueError("EV-Parameter fuer alle sechs Szenarien erforderlich.")
     return result
@@ -149,28 +134,25 @@ def load_parameters():
 @lru_cache(maxsize=4)
 def _read_wp_parameters(path_text: str, mtime_ns: int, size: int):
     result = {}
-    with _open_table(Path(path_text)) as f:
-        first = f.readline()
-        f.seek(0)
-        reader = csv.DictReader(f, delimiter=_delimiter(first))
-        expected = ["zieljahr", "szenario", "anzahl_wp", "waermebedarf_kwh_pro_wp", "jaz"]
-        if reader.fieldnames != expected:
-            raise ValueError("wp_parameter.csv: Falscher CSV-Kopf.")
-        for row in reader:
-            if None in row or any(row[k] is None for k in expected):
-                raise ValueError("wp_parameter.csv: Falsche Spaltenanzahl.")
-            key = (int(row["zieljahr"]), row["szenario"].strip().capitalize())
-            if key not in WP_KEYS or key in result:
-                raise ValueError("WP-Parameter: unbekanntes oder doppeltes Szenario.")
-            count = _number(row["anzahl_wp"])
-            heat = _number(row["waermebedarf_kwh_pro_wp"])
-            jaz = _number(row["jaz"])
-            if not count.is_integer() or jaz <= 0:
-                raise ValueError("WP-Parameter: Anlagenzahl muss ganzzahlig, JAZ positiv sein.")
-            annual = count * heat / jaz / 1000
-            if not math.isfinite(annual):
-                raise ValueError("WP-Parameter: Jahresverbrauch nicht endlich.")
-            result[key] = (int(count), heat, jaz, annual)
+    raw_table = pl.read_parquet(Path(path_text))
+    expected = ["zieljahr", "szenario", "anzahl_wp", "waermebedarf_kwh_pro_wp", "jaz"]
+    if raw_table.columns != expected:
+        raise ValueError("wp_parameter.csv: Falscher CSV-Kopf.")
+    for row in raw_table.iter_rows(named=True):
+        if any(row[k] is None for k in expected):
+            raise ValueError("wp_parameter.csv: Falsche Spaltenanzahl.")
+        key = (int(row["zieljahr"]), row["szenario"].strip().capitalize())
+        if key not in WP_KEYS or key in result:
+            raise ValueError("WP-Parameter: unbekanntes oder doppeltes Szenario.")
+        count = _number(row["anzahl_wp"])
+        heat = _number(row["waermebedarf_kwh_pro_wp"])
+        jaz = _number(row["jaz"])
+        if not count.is_integer() or jaz <= 0:
+            raise ValueError("WP-Parameter: Anlagenzahl muss ganzzahlig, JAZ positiv sein.")
+        annual = count * heat / jaz / 1000
+        if not math.isfinite(annual):
+            raise ValueError("WP-Parameter: Jahresverbrauch nicht endlich.")
+        result[key] = (int(count), heat, jaz, annual)
     if set(result) != set(WP_KEYS):
         raise ValueError("WP-Parameter fuer alle sechs Szenarien erforderlich.")
     return result
@@ -193,21 +175,18 @@ def _read_wp_weights(path_text: str, mtime_ns: int, size: int, basis_year: int):
     weights = []
     observed = [[] for _ in WP_ENERGY_COLUMNS]
     expected_header = ["timestamp_utc", "profilgewicht", *WP_ENERGY_COLUMNS]
-    with _open_table(path) as f:
-        first = f.readline()
-        f.seek(0)
-        reader = csv.DictReader(f, delimiter=_delimiter(first))
-        if reader.fieldnames != expected_header:
-            raise ValueError(f"{path.name}: Falscher CSV-Kopf.")
-        for i, row in enumerate(reader):
-            if i >= n or None in row or any(row[k] is None for k in expected_header):
-                raise ValueError(f"{path.name}: Falsche Zeilen-/Spaltenanzahl.")
-            expected = (start + timedelta(minutes=15 * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            if row["timestamp_utc"] != expected:
-                raise ValueError(f"{path.name}: UTC-Zeitstempel in Zeile {i+2} falsch. Erwartet {expected}.")
-            weights.append(_number(row["profilgewicht"]))
-            for column, values in zip(WP_ENERGY_COLUMNS, observed):
-                values.append(_number(row[column]))
+    raw_table = pl.read_parquet(path)
+    if raw_table.columns != expected_header:
+        raise ValueError(f"{path.name}: Falscher CSV-Kopf.")
+    for i, row in enumerate(raw_table.iter_rows(named=True)):
+        if i >= n or any(row[k] is None for k in expected_header):
+            raise ValueError(f"{path.name}: Falsche Zeilen-/Spaltenanzahl.")
+        expected = (start + timedelta(minutes=15 * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if row["timestamp_utc"] != expected:
+            raise ValueError(f"{path.name}: UTC-Zeitstempel in Zeile {i+2} falsch. Erwartet {expected}.")
+        weights.append(_number(row["profilgewicht"]))
+        for column, values in zip(WP_ENERGY_COLUMNS, observed):
+            values.append(_number(row[column]))
     if len(weights) != n or abs(math.fsum(weights) - 1.0) > 1e-9:
         raise ValueError(f"{path.name}: WP-Profil muss {n} Intervalle und Gewichtssumme 1 haben.")
     for column, values in zip(WP_ENERGY_COLUMNS, observed):

@@ -64,6 +64,8 @@ export default function Ms4InteractiveChart({
   windOnRatio,
   windOffRatio,
   onExtremesComputed,
+  onReady,
+  onCanvasReady,
 }: {
   engineUrl: string;
   scenarioName: string;
@@ -73,6 +75,8 @@ export default function Ms4InteractiveChart({
   windOnRatio: number;
   windOffRatio: number;
   onExtremesComputed?: (minGw: number, maxGw: number) => void;
+  onReady?: () => void;
+  onCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -84,6 +88,11 @@ export default function Ms4InteractiveChart({
   const [isZoomed, setIsZoomed] = useState(false);
 
   useEffect(() => {
+    onCanvasReady?.(chartCanvasRef.current);
+    return () => onCanvasReady?.(null);
+  }, [onCanvasReady]);
+
+  useEffect(() => {
     let cancelled = false;
     const url = engineUrl + "/ms4/binary?scenario_id=mittel_2030&weather_year=" + String(weatherYear);
 
@@ -92,12 +101,15 @@ export default function Ms4InteractiveChart({
       .then((buf) => {
         if (!cancelled && buf) setBuffer(buf);
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => {
+        if (!cancelled) onReady?.();
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [engineUrl, weatherYear]);
+  }, [engineUrl, weatherYear, onReady]);
 
   // Projiziert alle Zeitstempel exakt auf das gewaehlte Zieljahr (z.B. 01.01.30 - 31.12.30)!
   const series = useMemo<UnpackedYear | null>(() => {

@@ -2,7 +2,7 @@ appId: de.blaubeer.energysuite
 productName: Blaubeerkuchen
 electronDist: node_modules/electron/dist
 directories:
-  output: C:/Users/titus/Desktop/Blaubeerkuchen-Release
+  output: ../../release
 files:
   - out/**/*
 asar: true

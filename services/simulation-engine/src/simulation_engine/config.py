@@ -8,3 +8,10 @@ RAW_DIR = DATA_DIR / "01-raw"
 PROCESSED_DIR = DATA_DIR / "02-processed"
 DB_PATH = DATA_DIR / "blaubeer.duckdb"
 SMARD_PARQUET_PATH = PROCESSED_DIR / "smard_15min.parquet"
+
+
+def raw_csv_paths() -> list[Path]:
+    """Return CSV inputs below the configured raw-data directory."""
+    if not RAW_DIR.is_dir():
+        return []
+    return sorted(RAW_DIR.rglob("*.csv"))

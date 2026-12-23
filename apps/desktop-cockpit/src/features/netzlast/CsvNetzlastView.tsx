@@ -2,6 +2,7 @@ import { H2 } from "@blueprintjs/core";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import * as d3 from "d3";
 import ScenarioBadge from "../../components/layout/ScenarioBadge";
+import { fileNameFromPath, saveCanvasPngWithDialog, saveCsvWithDialog } from "../../shared/fileExport";
 import { FONT } from "../baseline-analysis/smardDataModel";
 import type { ScenarioRecord } from "../scenario-studio/ScenarioStudioView";
 import { strokeTimeSeries, type UnitMode } from "./netzlastModel";
@@ -93,7 +94,7 @@ export async function fetchCsvNetzlast(engineUrl: string, year: number, basis: n
   return { kennzahlen: k, ...arrays, ...wpArrays };
 }
 
-export default function CsvNetzlastView({ engineUrl, scenario, onEditInStudio }: { engineUrl: string; scenario: ScenarioRecord; onEditInStudio: () => void }) {
+export default function CsvNetzlastView({ engineUrl, scenario, onEditInStudio, onReady }: { engineUrl: string; scenario: ScenarioRecord; onEditInStudio: () => void; onReady?: () => void }) {
   const p = scenario.params;
   const saved = scenario.result.verbrauch;
   const [year, setYear] = useState<2030 | 2045>(() => p.target_year >= 2045 ? 2045 : 2030);
@@ -118,6 +119,8 @@ export default function CsvNetzlastView({ engineUrl, scenario, onEditInStudio }:
   const [start,setStart] = useState(0);
   const [peakFocus,setPeakFocus] = useState(false);
   const [hover,setHover] = useState<{x:number;y:number;w:number;h:number}|null>(null);
+  const [exportMessage,setExportMessage] = useState("");
+  const [exporting,setExporting] = useState(false);
   const canvasRef=useRef<HTMLCanvasElement>(null), wrapRef=useRef<HTMLDivElement>(null);
   const cmp = options.find(o=>o.id===compareId)!;
   const basisCompare = options.find(o=>o.id===basisCompareId) ?? options[1];
@@ -129,6 +132,9 @@ export default function CsvNetzlastView({ engineUrl, scenario, onEditInStudio }:
   const main = mainState?.key===mainKey ? mainState.data : undefined;
   const comparison = compareState?.key===cmpKey ? compareState.data : undefined;
   const currentSummaries = summaries?.key===summaryKey ? summaries : undefined;
+  useEffect(()=>{
+    if(mainState?.key===mainKey&&(mainState.data||mainState.error))onReady?.();
+  },[mainState,mainKey,onReady]);
   useEffect(()=>{setBasisCompareId(key);},[key]);
   useEffect(()=>{
     setYear(p.target_year >= 2045 ? 2045 : 2030);
@@ -301,6 +307,30 @@ export default function CsvNetzlastView({ engineUrl, scenario, onEditInStudio }:
     {label:"EV flexibel",value:flexTwh,color:SECTOR_COLORS.ev_flex_mwh,share:share(flexTwh,evTwh),base:"EV"},
     {label:"EV unflexibel",value:unflexTwh,color:SECTOR_COLORS.ev_unflex_mwh,share:share(unflexTwh,evTwh),base:"EV"},
   ];
+  const exportCsv=async()=>{
+    setExporting(true);setExportMessage("");
+    try{
+      const components:Component[]=["gesamt_mwh","rest_mwh","ev_mwh","ev_flex_mwh","ev_unflex_mwh",...(wpAvailable?["wp_mwh","rest_ohne_wp_mwh"] as Component[]:[])];
+      const compareProfile=comparison;
+      const headers=["Zeitstempel",...components.map(c=>COMPONENTS[c]+" [MWh/15 min]"),...(compareProfile?components.map(c=>cmp.label+" · "+COMPONENTS[c]+" [MWh/15 min]"):[])];
+      const rows:unknown[][]=[headers];
+      for(let i=0;i<count;i++){
+        rows.push([timeAt(i).toISOString(),...components.map(c=>main[c]?.[i]??""),...(compareProfile?components.map(c=>compareProfile[c]?.[i]??""):[])]);
+      }
+      const path=await saveCsvWithDialog("Netzlastmodell als CSV speichern","Netzlastmodell_"+basis+"_"+year+"_"+variant+".csv",rows,"netzlast");
+      if(path)setExportMessage("CSV gespeichert: "+fileNameFromPath(path));
+    }catch(error){setExportMessage(error instanceof Error?error.message:String(error));}
+    finally{setExporting(false);}
+  };
+  const exportPng=async()=>{
+    const canvas=canvasRef.current;if(!canvas)return;
+    setExporting(true);setExportMessage("");
+    try{
+      const path=await saveCanvasPngWithDialog("Netzlastdiagramm als PNG speichern","Netzlastmodell_"+basis+"_"+year+"_"+variant+".png",canvas,"netzlast");
+      if(path)setExportMessage("PNG gespeichert: "+fileNameFromPath(path));
+    }catch(error){setExportMessage(error instanceof Error?error.message:String(error));}
+    finally{setExporting(false);}
+  };
   const legendItems=barGraph?[
     {label:tab==="basis"?"Aktuelles Basisjahr "+basis:year+" "+variant+" (aktiv)",color:"#2563eb"},
     {label:tab==="basis"?"Weitere Basisjahre":"Weitere Szenarien",color:"#94a3b8"},
@@ -313,8 +343,11 @@ export default function CsvNetzlastView({ engineUrl, scenario, onEditInStudio }:
         <label style={{fontSize:12,color:"#475569"}}>Szenario: <select value={variant} onChange={e=>setVariant(e.target.value as Variant)} style={BTN}>{variants.map(v=><option key={v} value={v}>{v}</option>)}</select></label>
         <label style={{fontSize:12,color:"#475569"}}>Basisjahr: <select value={basis} onChange={e=>setBasis(Number(e.target.value))} style={BTN}>{basisYears.map(y=><option key={y} value={y}>{y}</option>)}</select></label>
         <label style={{fontSize:12,color:"#475569"}}>Vergleichen mit: <select value={compareId} onChange={e=>setCompareId(e.target.value)} style={BTN}>{options.map(o=><option key={o.id} value={o.id}>{o.label} (Standard)</option>)}</select></label>
+        <button type="button" onClick={()=>void exportCsv()} disabled={exporting} style={{...BTN,background:"#2563eb",color:"#fff",borderColor:"#2563eb",opacity:exporting?0.65:1}}>CSV exportieren</button>
+        <button type="button" onClick={()=>void exportPng()} disabled={exporting} style={{...BTN,background:"#0f172a",color:"#fff",borderColor:"#0f172a",opacity:exporting?0.65:1}}>PNG exportieren</button>
       </div>
     </div>
+    {exportMessage&&<div role="status" style={{fontSize:11,color:"#475569",flexShrink:0}}>{exportMessage}</div>}
     <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:10,flexShrink:0}}>
       <div style={CARD}><div style={{fontSize:11,color:"#64748b"}}>Basisjahr {basis} · CSV</div><div style={{fontSize:20,fontWeight:800}}>{count.toLocaleString("de-DE")}</div><div style={{fontSize:11,color:"#64748b"}}>15-Minuten-Intervalle</div></div>
       <div style={{...CARD,background:"#eff6ff",borderColor:"#bfdbfe"}}><div style={{fontSize:11,color:"#1e40af"}}>Szenario-Verbrauch</div><div style={{fontSize:20,fontWeight:800,color:"#1d4ed8"}}>{f2.format(total)} TWh</div><div style={{fontSize:11,color:"#475569"}}>Peak {f2.format(main.kennzahlen.lastspitze_gw)} GW</div></div>

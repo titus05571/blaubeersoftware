@@ -2,6 +2,7 @@ import { H2 } from "@blueprintjs/core";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import * as d3 from "d3";
 import ScenarioBadge from "../../components/layout/ScenarioBadge";
+import { fileNameFromPath, saveCanvasPngWithDialog, saveCsvWithDialog } from "../../shared/fileExport";
 import { FONT, formatDate } from "../baseline-analysis/smardDataModel";
 import type { ScenarioRecord } from "../scenario-studio/ScenarioStudioView";
 import {
@@ -39,12 +40,14 @@ export default function DunkelflauteView({
   activeStudioScenario,
   scenarios = [],
   onEditInStudio = () => {},
+  onReady,
 }: {
   engineUrl: string;
   scenario?: ScenarioRecord;
   activeStudioScenario?: ScenarioRecord;
   scenarios?: ScenarioRecord[];
   onEditInStudio?: () => void;
+  onReady?: () => void;
 }) {
   const activeScen = scenario ?? activeStudioScenario;
 
@@ -59,11 +62,14 @@ export default function DunkelflauteView({
   const [tab, setTab] = useState<ViewTab>("rldc");
   const [tsStart, setTsStart] = useState(0);
   const [hover, setHover] = useState<Hover | null>(null);
+  const [exportMessage, setExportMessage] = useState("");
+  const [exporting, setExporting] = useState(false);
 
   // Cache aller 10 Wetterjahre für die automatische Extremjahr-Erkennung
   const [weatherCache, setWeatherCache] = useState<Record<number, WeatherYearSeries>>({});
   const weatherCacheRef = useRef<Record<number, WeatherYearSeries>>({});
   const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null);
+  const [weatherScanComplete, setWeatherScanComplete] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -128,10 +134,12 @@ export default function DunkelflauteView({
     const missing = validYears.filter((y) => !weatherCacheRef.current[y]);
     if (missing.length === 0) {
       setScanProgress(null);
+      setWeatherScanComplete(true);
       return;
     }
 
     let cancelled = false;
+    setWeatherScanComplete(false);
     const alreadyDone = validYears.length - missing.length;
     setScanProgress({ done: alreadyDone, total: validYears.length });
 
@@ -149,7 +157,10 @@ export default function DunkelflauteView({
           // Einzelne fehlende Jahre überspringen, restliche weiter auswerten
         }
       }
-      if (!cancelled) setScanProgress(null);
+      if (!cancelled) {
+        setScanProgress(null);
+        setWeatherScanComplete(true);
+      }
     })();
 
     return () => {
@@ -165,12 +176,66 @@ export default function DunkelflauteView({
     [genSeries, netzlastMwh, params, activeCostRec]
   );
 
+  const exportCsv = async () => {
+    if (!sim || !genSeries) return;
+    setExporting(true);
+    setExportMessage("");
+    try {
+      const rows: unknown[][] = [[
+        "Zeitstempel", "Netzlast [MWh/15 min]", "EE-Einspeisung [MWh/15 min]",
+        "Residuallast vor Flex [MWh/15 min]", "Residuallast nach Flex [MWh/15 min]",
+        "Batterie-Ladezustand [%]", "H2-Ladezustand [%]",
+      ]];
+      for (let i = 0; i < sim.count; i += 1) {
+        rows.push([
+          new Date(genSeries.starts[i]).toISOString(), sim.demandArr[i], sim.eeRawArr[i],
+          sim.resBeforeFlex[i], sim.resAfterFlex[i], sim.batterySocPct[i], sim.h2SocPct[i],
+        ]);
+      }
+      const path = await saveCsvWithDialog(
+        "Speicher- und Dunkelflaute-Ergebnis als CSV speichern",
+        "Speicher_Dunkelflaute_" + (activeScen?.params.scenario_id ?? "szenario") + "_wetter_" + genSeries.weatherYear + ".csv",
+        rows,
+        "dunkelflaute",
+      );
+      if (path) setExportMessage("CSV gespeichert: " + fileNameFromPath(path));
+    } catch (error) {
+      setExportMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const exportPng = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !genSeries) return;
+    setExporting(true);
+    setExportMessage("");
+    try {
+      const path = await saveCanvasPngWithDialog(
+        "Speicher- und Dunkelflaute-Diagramm als PNG speichern",
+        "Speicher_Dunkelflaute_" + (activeScen?.params.scenario_id ?? "szenario") + "_wetter_" + genSeries.weatherYear + ".png",
+        canvas,
+        "dunkelflaute",
+      );
+      if (path) setExportMessage("PNG gespeichert: " + fileNameFromPath(path));
+    } catch (error) {
+      setExportMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   // Automatische 10-Jahres-Auswertung (Schlechtes, Mittleres, Optimales, Max. Reserveleistung, Max. Speicherkapazität)
   const weatherExtremes = useMemo(() => {
     if (!netzlastMwh || !params || !activeCostRec || validYears.length === 0) return null;
     const loadedSeries = validYears.map((y) => weatherCache[y]).filter((s): s is WeatherYearSeries => Boolean(s));
     return analyzeWeatherYearExtremes(loadedSeries, netzlastMwh, params, activeCostRec);
   }, [validYears, weatherCache, netzlastMwh, params, activeCostRec]);
+
+  useEffect(() => {
+    if (errorMsg || (catalog && sim && weatherScanComplete && weatherExtremes)) onReady?.();
+  }, [errorMsg, catalog, sim, weatherScanComplete, weatherExtremes, onReady]);
 
   const rldc = useMemo(() => {
     if (!sim) return null;
@@ -497,7 +562,7 @@ export default function DunkelflauteView({
           <ScenarioBadge scenario={activeScen} onEditInStudio={onEditInStudio} />
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 11.5, color: "#475569", background: "#f1f5f9", padding: "4px 9px", borderRadius: 6 }}>
             Kosten-CSV: <strong>{activeCostRec.csvFile}</strong>
           </span>
@@ -510,8 +575,12 @@ export default function DunkelflauteView({
               <option key={y} value={y}>{formatYearOption(y)}</option>
             ))}
           </select>
+          <button type="button" onClick={() => void exportCsv()} disabled={exporting} style={{ ...BTN, background: "#2563eb", color: "#fff", borderColor: "#2563eb", opacity: exporting ? 0.65 : 1 }}>CSV exportieren</button>
+          <button type="button" onClick={() => void exportPng()} disabled={exporting} style={{ ...BTN, background: "#0f172a", color: "#fff", borderColor: "#0f172a", opacity: exporting ? 0.65 : 1 }}>PNG exportieren</button>
         </div>
       </div>
+
+      {exportMessage && <div role="status" style={{ fontSize: 11, color: "#475569", flexShrink: 0 }}>{exportMessage}</div>}
 
       {sim.warnings.length > 0 && (
         <div style={{ background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", borderRadius: 8, padding: "6px 12px", fontSize: 11.5, display: "flex", flexWrap: "wrap", gap: "4px 16px", flexShrink: 0 }}>

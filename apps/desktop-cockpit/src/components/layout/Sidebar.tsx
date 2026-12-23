@@ -10,7 +10,6 @@ export type ModuleId =
   | "netzlast"
   | "dunkelflaute"
   | "scenario-studio"
-  | "lineage"
 ;
 
 type MenuItem = {
@@ -26,10 +25,6 @@ export const ANALYSIS_MODULES: readonly MenuItem[] = [
   { id: "erzeugung", label: "Erzeugung", icon: "lightbulb", color: "#eab308" },
   { id: "netzlast", label: "Netzlastmodell", icon: "flash", color: "#f59e0b" },
   { id: "dunkelflaute", label: "Speicher & Dunkelflaute", icon: "shield", color: "#06b6d4" },
-];
-
-export const PLATFORM_MODULES: readonly MenuItem[] = [
-  { id: "lineage", label: "Data Lineage", icon: "diagram-tree", color: "#60a5fa" }
 ];
 
 const STORAGE_KEY = "blaubeer_sidebar_collapsed";
@@ -71,7 +66,6 @@ export default function Sidebar({ activeModule, onSelectModule, engineReady }: S
 
   const query = search.trim().toLowerCase();
   const filteredAnalysis = ANALYSIS_MODULES.filter((m) => m.label.toLowerCase().includes(query));
-  const filteredPlatform = PLATFORM_MODULES.filter((m) => m.label.toLowerCase().includes(query));
 
   return (
     <aside className={"sidebar" + (isCollapsed ? " collapsed" : "")}>
@@ -129,30 +123,6 @@ export default function Sidebar({ activeModule, onSelectModule, engineReady }: S
           )}
           <div className="apps-list">
             {filteredAnalysis.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                title={isCollapsed ? item.label : undefined}
-                className={"sidebar-item" + (activeModule === item.id ? " active" : "")}
-                onClick={() => onSelectModule(item.id)}
-              >
-                <span className="app-icon" style={{ color: item.color, backgroundColor: "#30363d" }}>
-                  <Icon icon={item.icon} size={16} />
-                </span>
-                {!isCollapsed && <span className="item-label">{item.label}</span>}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="apps-section">
-          {!isCollapsed && (
-            <div className="apps-heading">
-              <span>PLATTFORM &amp; DATEN</span>
-            </div>
-          )}
-          <div className="apps-list">
-            {filteredPlatform.map((item) => (
               <button
                 key={item.id}
                 type="button"

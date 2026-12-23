@@ -1,6 +1,7 @@
 import { Code, H2, HTMLTable } from "@blueprintjs/core";
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import ScenarioBadge from "../../components/layout/ScenarioBadge";
+import { fileNameFromPath, saveCanvasPngWithDialog, saveCsvTextWithDialog } from "../../shared/fileExport";
 import type { ScenarioRecord } from "../scenario-studio/ScenarioStudioView";
 import Ms4InteractiveChart from "./Ms4InteractiveChart";
 
@@ -70,10 +71,12 @@ export default function ErzeugungView({
   engineUrl,
   scenario,
   onEditInStudio,
+  onReady,
 }: {
   engineUrl: string;
   scenario?: ScenarioRecord;
   onEditInStudio: () => void;
+  onReady?: () => void;
 }) {
   const scenarioId = scenario?.params.scenario_id ?? "";
   const [weatherYear, setWeatherYear] = useState<number | null>(scenario?.params.weather_year ?? null);
@@ -83,6 +86,8 @@ export default function ErzeugungView({
   const [liveExtremes, setLiveExtremes] = useState<{ minGw: number; maxGw: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [note, setNote] = useState("");
+  const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     setWeatherYear(scenario?.params.weather_year ?? null);
@@ -108,18 +113,52 @@ export default function ErzeugungView({
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!loading && scenario && (!data || !data.ready)) onReady?.();
+  }, [loading, data, scenario, onReady]);
+
   const handleExtremes = useCallback((minGw: number, maxGw: number) => {
     setLiveExtremes({ minGw, maxGw });
   }, []);
 
-  const exportCsv = async (scope: string) => {
-    setNote("Schreibe 15-Min-CSV …");
-    const res = await fetch(
-      engineUrl + "/ms4/export-csv?scenario_id=" + encodeURIComponent(scenarioId) + "&weather_year=" + encodeURIComponent(scope),
-      { method: "POST" }
-    );
-    const info = await res.json();
-    if (info.status === "ok") setNote("Gespeichert (" + de(info.rows_exported, 0) + " Zeilen): " + String(info.output1_file));
+  const registerChartCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
+    chartCanvasRef.current = canvas;
+  }, []);
+
+  const exportCsv = async () => {
+    setExporting(true);
+    setNote("");
+    try {
+      const year = data?.active_weather_year ?? weatherYear;
+      const res = await fetch(
+        engineUrl + "/ms4/export-csv?scenario_id=" + encodeURIComponent(scenarioId) + "&weather_year=" + encodeURIComponent(String(year)),
+        { method: "POST" }
+      );
+      if (!res.ok) throw new Error("Der CSV-Export ist fehlgeschlagen (HTTP " + res.status + ").");
+      const contents = await res.text();
+      const path = await saveCsvTextWithDialog("Erzeugung als CSV speichern", "OUTPUT1_Erzeugung_" + scenarioId + "_wetter_" + year + ".csv", contents, "erzeugung");
+      if (path) setNote("CSV gespeichert: " + fileNameFromPath(path));
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const exportPng = async () => {
+    const canvas = chartCanvasRef.current;
+    if (!canvas) return;
+    setExporting(true);
+    setNote("");
+    try {
+      const year = data?.active_weather_year ?? weatherYear;
+      const path = await saveCanvasPngWithDialog("Erzeugungsdiagramm als PNG speichern", "Erzeugung_" + scenarioId + "_wetter_" + year + ".png", canvas, "erzeugung");
+      if (path) setNote("PNG gespeichert: " + fileNameFromPath(path));
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
   };
 
   const reingest = async () => {
@@ -240,11 +279,11 @@ export default function ErzeugungView({
             ))}
           </select>
 
-          <button type="button" onClick={() => exportCsv(String(data.active_weather_year))} style={{ ...BTN, border: "none", background: "#2563eb", color: "#fff" }}>
-            CSV ({data.active_weather_year})
+          <button type="button" onClick={() => void exportCsv()} disabled={exporting} style={{ ...BTN, border: "none", background: "#2563eb", color: "#fff", opacity: exporting ? 0.65 : 1 }}>
+            CSV exportieren
           </button>
-          <button type="button" onClick={() => exportCsv("all")} style={{ ...BTN, border: "none", background: "#0f172a", color: "#fff" }}>
-            CSV (Alle Jahre)
+          <button type="button" onClick={() => void exportPng()} disabled={exporting} style={{ ...BTN, border: "none", background: "#0f172a", color: "#fff", opacity: exporting ? 0.65 : 1 }}>
+            PNG exportieren
           </button>
         </div>
       </div>
@@ -474,6 +513,8 @@ export default function ErzeugungView({
         windOnRatio={windOnRatio}
         windOffRatio={windOffRatio}
         onExtremesComputed={handleExtremes}
+        onReady={onReady}
+        onCanvasReady={registerChartCanvas}
       />
 
     </div>

@@ -2,6 +2,7 @@ import { H2 } from "@blueprintjs/core";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import * as d3 from "d3";
 import ScenarioBadge from "../../components/layout/ScenarioBadge";
+import { fileNameFromPath, saveCanvasPngWithDialog, saveCsvWithDialog } from "../../shared/fileExport";
 import { FONT, formatDate } from "../baseline-analysis/smardDataModel";
 import type { ScenarioRecord } from "../scenario-studio/ScenarioStudioView";
 import { evaluateScenario, fetchNetzlastFromDuckDb, strokeTimeSeries, type EvaluatedScenario, type ParsedNetzlastData, type UnitMode } from "./netzlastModel";
@@ -29,11 +30,13 @@ export default function NetzlastView({
   scenario,
   scenarios,
   onEditInStudio,
+  onReady,
 }: {
   engineUrl: string;
   scenario?: ScenarioRecord;
   scenarios: ScenarioRecord[];
   onEditInStudio: () => void;
+  onReady?: () => void;
 }) {
   const [data, setData] = useState<ParsedNetzlastData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,6 +46,8 @@ export default function NetzlastView({
   const [winQ, setWinQ] = useState(672);
   const [start, setStart] = useState(0);
   const [hover, setHover] = useState<Hover | null>(null);
+  const [exportMessage, setExportMessage] = useState("");
+  const [exporting, setExporting] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -61,6 +66,10 @@ export default function NetzlastView({
       cancelled = true;
     };
   }, [engineUrl]);
+
+  useEffect(() => {
+    if (!loading) onReady?.();
+  }, [loading, onReady]);
 
   const evBase = useMemo(
     () => (data ? { ...evaluateScenario(data, { preset: "2025", targetTwh: data.meta.baseYearTwh }, ""), label: "Basis 2025 (gemessen)" } : null),
@@ -88,6 +97,39 @@ export default function NetzlastView({
   const win = data ? Math.min(data.count, winQ) : 0;
   const s0 = data ? Math.max(0, Math.min(start, data.count - win)) : 0;
   const unit = unitMode === "powerGw" ? 4 / 1000 : 1;
+
+  const exportCsv = async () => {
+    if (!data || !evBase || !evMain || !evCmp) return;
+    setExporting(true);
+    setExportMessage("");
+    try {
+      const rows: unknown[][] = [["Zeitstempel", "Basis 2025 gemessen [MWh/15 min]", evMain.label + " [MWh/15 min]", evCmp.label + " [MWh/15 min]"]];
+      for (let i = 0; i < data.count; i += 1) {
+        rows.push([new Date(data.starts[i]).toISOString(), evBase.seriesMwh[i], evMain.seriesMwh[i], evCmp.seriesMwh[i]]);
+      }
+      const path = await saveCsvWithDialog("Netzlastmodell als CSV speichern", "Netzlastmodell_" + (scenario?.params.scenario_id ?? "szenario") + ".csv", rows, "netzlast");
+      if (path) setExportMessage("CSV gespeichert: " + fileNameFromPath(path));
+    } catch (error) {
+      setExportMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const exportPng = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    setExporting(true);
+    setExportMessage("");
+    try {
+      const path = await saveCanvasPngWithDialog("Netzlastdiagramm als PNG speichern", "Netzlastmodell_" + (scenario?.params.scenario_id ?? "szenario") + ".png", canvas, "netzlast");
+      if (path) setExportMessage("PNG gespeichert: " + fileNameFromPath(path));
+    } catch (error) {
+      setExportMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const tooltip = useMemo(() => {
     if (!hover || !data || !evBase || !evMain || !evCmp) return null;
@@ -235,24 +277,30 @@ export default function NetzlastView({
           <H2 style={{ margin: 0, fontSize: 17 }}>Netzlastmodell</H2>
           <ScenarioBadge scenario={scenario} onEditInStudio={onEditInStudio} />
         </div>
-        <label style={{ fontSize: 12, color: "#475569", display: "flex", alignItems: "center", gap: 6 }}>
-          Vergleichen mit:
-          <select
-            value={compareId}
-            onChange={(e) => setCompareId(e.target.value)}
-            style={{ padding: "5px 10px", borderRadius: 6, border: "1px solid #cbd5e1", fontWeight: 600, fontSize: 12, maxWidth: 280 }}
-          >
-            <option value="basis">Basis 2025 (gemessen)</option>
-            {scenarios
-              .filter((s) => s.params.scenario_id !== scenario.params.scenario_id)
-              .map((s) => (
-                <option key={s.params.scenario_id} value={s.params.scenario_id}>
-                  {s.params.name}
-                </option>
-              ))}
-          </select>
-        </label>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <label style={{ fontSize: 12, color: "#475569", display: "flex", alignItems: "center", gap: 6 }}>
+            Vergleichen mit:
+            <select
+              value={compareId}
+              onChange={(e) => setCompareId(e.target.value)}
+              style={{ padding: "5px 10px", borderRadius: 6, border: "1px solid #cbd5e1", fontWeight: 600, fontSize: 12, maxWidth: 280 }}
+            >
+              <option value="basis">Basis 2025 (gemessen)</option>
+              {scenarios
+                .filter((s) => s.params.scenario_id !== scenario.params.scenario_id)
+                .map((s) => (
+                  <option key={s.params.scenario_id} value={s.params.scenario_id}>
+                    {s.params.name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <button type="button" onClick={() => void exportCsv()} disabled={exporting} style={{ ...BTN, background: "#2563eb", color: "#fff", borderColor: "#2563eb", opacity: exporting ? 0.65 : 1 }}>CSV exportieren</button>
+          <button type="button" onClick={() => void exportPng()} disabled={exporting} style={{ ...BTN, background: "#0f172a", color: "#fff", borderColor: "#0f172a", opacity: exporting ? 0.65 : 1 }}>PNG exportieren</button>
+        </div>
       </div>
+
+      {exportMessage && <div role="status" style={{ fontSize: 11, color: "#475569", flexShrink: 0 }}>{exportMessage}</div>}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10, flexShrink: 0 }}>
         <div style={CARD}>

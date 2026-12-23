@@ -38,6 +38,7 @@ import {
 
 type SmardAnalysisViewProps = {
   engineUrl: string;
+  onReady?: () => void;
   width?: number;
   height?: number;
   marginTop?: number;
@@ -105,6 +106,7 @@ const INPUT_STYLE: React.CSSProperties = {
 
 export default function SmardAnalysisView({
   engineUrl,
+  onReady,
   width = 900,
   marginTop = 30,
   marginRight = 30,
@@ -122,6 +124,7 @@ export default function SmardAnalysisView({
   const [rawData, setRawData] = useState<DbBinaryData | null>(null);
   const [notLoadedYet, setNotLoadedYet] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [ingesting, setIngesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [nuclearRuleEnabled] = useState(true);
@@ -171,6 +174,10 @@ export default function SmardAnalysisView({
   useEffect(() => {
     void fetchFromDuckDb();
   }, [fetchFromDuckDb]);
+
+  useEffect(() => {
+    if (!loading) onReady?.();
+  }, [loading, onReady]);
 
   const handleIngest = async () => {
     if (!engineUrl) return;
@@ -1145,8 +1152,8 @@ export default function SmardAnalysisView({
           <p style={{ margin: "8px 0 12px", color: "#475569", fontSize: 13 }}>
             Lege deine CSV-Dateien in <Code>workspace-data/01-raw/</Code> oder einem Unterordner ab und starte den Import:
           </p>
-          <button type="button" onClick={handleIngest} style={{ ...BTN_STYLE, background: "#2563eb", color: "#fff", fontWeight: 600 }}>
-            Jetzt aus 01-raw/ importieren
+          <button type="button" onClick={handleIngest} disabled={ingesting} style={{ ...BTN_STYLE, background: "#2563eb", color: "#fff", fontWeight: 600, opacity: ingesting ? 0.7 : 1, cursor: ingesting ? "wait" : "pointer" }}>
+            {ingesting ? "Import läuft …" : "Jetzt aus 01-raw/ importieren"}
           </button>
         </div>
       )}

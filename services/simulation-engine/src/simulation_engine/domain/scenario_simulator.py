@@ -1,18 +1,18 @@
 import json
 import math
-import threading
 import numpy as np
 import polars as pl
 from pydantic import BaseModel
-from simulation_engine.config import DATA_DIR, RAW_DIR
+from simulation_engine.config import DATA_DIR, raw_csv_paths
 from simulation_engine.database.db_manager import get_db
 from simulation_engine.domain.generation_ms4 import (
     _compute_year_frame,
-    _load_constant_2025_bio_hydro_slots,
+    _load_constant_2025_annual_generation,
     load_installed_capacities,
 )
 from simulation_engine.domain.storage_costs_service import get_cost_record_for_year
-from simulation_engine.ingestion.raw_parquet import ensure_raw_parquet_cache
+from simulation_engine.domain.generation_costs_service import calculate_generation_economics
+from simulation_engine.ingestion.raw_parquet import raw_parquet_path
 
 SCENARIOS_DIR = DATA_DIR / "04-scenarios"
 
@@ -52,28 +52,16 @@ class ScenarioInput(BaseModel):
     dsm_window_hours: float = 24.0
     dsm_rebound_factor: float = 1.0
     wacc_pct: float = 6.0
-    h2_import_price_eur_mwh: float | None = None
-    dsm_max_power_gw: float | None = None
-    net_import_max_gw: float | None = None
-    import_price_eur_mwh: float | None = None
-    auto_size_backup_ocgt: bool | None = None
-    backup_gas_price_eur_mwh_th: float | None = None
-    co2_price_eur_per_ton: float | None = None
-    verbrauch_szenario: str | None = None
-    verbrauch_basisjahr: int | None = None
-    verbrauch_ev_anteil: float | None = None
-    verbrauch_flex_anteil: float | None = None
 
 
-# Vordefinierte Beispiel-Szenarien für den Einstieg.
 DEFAULT_PRESETS: list[ScenarioInput] = [
     ScenarioInput(
-        scenario_id="test-szenario-2",
-        name="Test Szenario 2",
+        scenario_id="bmwk-2030",
+        name="2030 — BMWK / EEG Zielpfad",
         target_year=2030,
         weather_year=2023,
         is_preset=True,
-        justification="Test Szenario 2",
+        justification="EEG-Ausbaupfad 2030 mit Speicherkosten aus costs_2030_software_speicher.csv.",
         base_demand_twh=510.0,
         ev_millions=14.0,
         heat_pumps_millions=6.0,
@@ -90,12 +78,12 @@ DEFAULT_PRESETS: list[ScenarioInput] = [
         reserve_gw=65.0,
     ),
     ScenarioInput(
-        scenario_id="test-szenario-1",
-        name="Test Szenario 1",
+        scenario_id="agora-2030",
+        name="2030 — Agora Referenz (Big 5)",
         target_year=2030,
         weather_year=2023,
         is_preset=True,
-        justification="Test Szenario 1",
+        justification="Agora-Referenz 2030 mit Speicherkosten aus costs_2030_software_speicher.csv.",
         base_demand_twh=505.0,
         ev_millions=12.0,
         heat_pumps_millions=5.0,
@@ -112,12 +100,12 @@ DEFAULT_PRESETS: list[ScenarioInput] = [
         reserve_gw=55.0,
     ),
     ScenarioInput(
-        scenario_id="test-szenario-3",
-        name="Test Szenario 3",
+        scenario_id="klimaneutral-2045",
+        name="2045 — Klimaneutralität (100 % Pfad)",
         target_year=2045,
         weather_year=2023,
         is_preset=True,
-        justification="Test Szenario 3",
+        justification="Klimaneutralitätspfad 2045 mit Speicherkosten aus costs_2045_software_speicher.csv.",
         base_demand_twh=530.0,
         ev_millions=36.0,
         heat_pumps_millions=14.5,
@@ -149,16 +137,11 @@ def _annuity(wacc_pct: float, lifetime: float) -> float:
 
 def _load_real_netzlast_profile() -> np.ndarray:
     """Liest ausschliesslich das echte 15-Min-Lastprofil aus 01_Netzlast.csv (ohne Kostenbezug, ohne Fallback)."""
-    cache = ensure_raw_parquet_cache()
-    files = [
-        parquet_path
-        for csv_path, parquet_path in cache.csv_to_parquet.items()
-        if "netzlast" in csv_path.name.lower()
-    ]
+    files = [f for f in raw_csv_paths() if "netzlast" in f.name.lower()]
     if not files:
         raise FileNotFoundError("01_Netzlast.csv fehlt in workspace-data/01-raw/.")
 
-    raw = pl.read_parquet(sorted(files)[0])
+    raw = pl.read_parquet(raw_parquet_path(files[0]))
     cols = {c.lstrip("\ufeff").strip().lower(): c for c in raw.columns}
     base_col = next(
         (v for k, v in cols.items() if k.startswith(("netzlast [mwh]", "netzlast_2025", "gesamt (netzlast)"))),
@@ -198,22 +181,22 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
     life_p_bat = w_u * u_b["lifetime_power"] + w_h * h_b["lifetime_power"]
     life_e_bat = w_u * u_b["lifetime_energy"] + w_h * h_b["lifetime_energy"]
 
-    # 2. Echte 15-Min-Erzeugung aus SMARD + Biomasse_und_Wasserkraft_fuer_2025.csv + smard_installierte_leistung.csv
+    # 2. Echte 15-Min-Erzeugung aus SMARD; konstante Jahresmengen kommen aus 04_Erzeugung_Konstante_Jahreserzeugung.csv.
     caps = load_installed_capacities()
     if p.weather_year not in caps or 2025 not in caps:
         raise ValueError(f"Installierte Leistung fuer {p.weather_year} bzw. 2025 fehlt in smard_installierte_leistung.csv.")
     cap25 = caps[2025]
-    slots = _load_constant_2025_bio_hydro_slots()
+    constant_annual_generation = _load_constant_2025_annual_generation()
 
     p_neu_mw = {
         "pv": p.pv_gw * 1000.0,
         "wind_onshore": p.wind_onshore_gw * 1000.0,
         "wind_offshore": p.wind_offshore_gw * 1000.0,
-        "biomass": cap25["biomass"],
-        "hydro": cap25["hydro"],
+        "biomass": p.biomass_gw * 1000.0,
+        "hydro": p.hydro_gw * 1000.0,
         "other_ee": cap25["other_ee"],
     }
-    _, gen_df = _compute_year_frame(p.weather_year, p_neu_mw, caps[p.weather_year], cap25, slots)
+    _, gen_df = _compute_year_frame(p.weather_year, p_neu_mw, caps[p.weather_year], cap25, constant_annual_generation)
 
     starts = gen_df["start_ms"].to_numpy()
     gen_pv = gen_df["pv_mwh"].to_numpy()
@@ -228,6 +211,7 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
     if len(raw_load_prof) >= n:
         load_slice = raw_load_prof[:n]
     else:
+        # Schalttag (35.136 vs. 35.040): letzten Tag sauber anfuegen
         extra = raw_load_prof[-(n - len(raw_load_prof)) :]
         load_slice = np.concatenate([raw_load_prof, extra])
     load_norm = load_slice / float(np.sum(load_slice))
@@ -362,15 +346,31 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
     opex_bn = (bat_opex + phs_opex + ptg_opex + cav_opex + gud_opex) / 1e9
     total_cost_bn = capex_bn + opex_bn
 
+    # 5b. Erzeugungskosten (CAPEX auf Netto-Zubau, Annuitaeten, fixe/variable OPEX & Brennstoff)
+    annual_gen_mwh = {
+        "pv": float(np.sum(gen_pv)),
+        "wind_onshore": float(np.sum(gen_won)),
+        "wind_offshore": float(np.sum(gen_woff)),
+        "biomass": float(np.sum(gen_df["biomass_mwh"].to_numpy())),
+        "hydro": float(np.sum(gen_df["hydro_mwh"].to_numpy())),
+        "other_ee": float(np.sum(gen_df["other_ee_mwh"].to_numpy())),
+    }
+    gen_econ = calculate_generation_economics(
+        target_year=p.target_year,
+        target_capacities_mw=p_neu_mw,
+        annual_generation_mwh=annual_gen_mwh,
+    )
+
     total_actual_mwh = float(np.sum(demand))
     ee_share_pct = max(0.0, min(100.0, ((total_actual_mwh - unserved) / max(1.0, total_actual_mwh)) * 100.0))
     lol_hours = lol_q * dt
-    cost_per_mwh = (total_cost_bn * 1000.0) / max(1.0, total_actual_mwh / 1e6)
 
     target_goal = 95.0 if p.target_year >= 2045 else 80.0
     climate_score = min(100.0, (ee_share_pct / target_goal) * 85.0 + (15.0 if ee_share_pct >= target_goal else 0.0))
     security_score = max(0.0, 100.0 - lol_hours * 2.0)
-    economy_score = max(10.0, min(100.0, 100.0 - total_cost_bn * 1.4))
+    system_total_cost_bn = total_cost_bn + gen_econ["generation_total_cost_bn"]
+    cost_per_mwh = (system_total_cost_bn * 1000.0) / max(1.0, total_actual_mwh / 1e6)
+    economy_score = max(10.0, min(100.0, 100.0 - system_total_cost_bn * 1.4))
 
     return {
         "total_demand_twh": round(total_actual_mwh / 1e6, 1),
@@ -385,7 +385,10 @@ def simulate_scenario_15min(p: ScenarioInput) -> dict:
         "capex_bn": round(capex_bn, 2),
         "opex_bn": round(opex_bn, 2),
         "total_cost_bn": round(total_cost_bn, 2),
+        "storage_total_cost_bn": round(total_cost_bn, 2),
         "cost_eur_per_mwh": round(cost_per_mwh, 1),
+        "generation_economics": gen_econ,
+        "system_total_cost_bn": round(system_total_cost_bn, 2),
         "generation_split_twh": {
             "pv": round(float(np.sum(gen_pv)) / 1e6, 1),
             "wind_onshore": round(float(np.sum(gen_won)) / 1e6, 1),
@@ -425,27 +428,12 @@ def save_and_run_scenario(params: ScenarioInput) -> dict:
     return record
 
 
-_PRESETS_SYNCED = False
-_PRESETS_LOCK = threading.Lock()
-
-
 def ensure_default_scenarios() -> None:
-    global _PRESETS_SYNCED
-    if _PRESETS_SYNCED:
-        return
-    with _PRESETS_LOCK:
-        if _PRESETS_SYNCED:
-            return
-        with get_db() as con:
-            old_ids = [r[0] for r in con.execute("SELECT scenario_id FROM scenarios WHERE is_preset = TRUE").fetchall()]
-            con.execute("DELETE FROM scenarios WHERE is_preset = TRUE")
-        for sid in old_ids:
-            snapshot = SCENARIOS_DIR / (sid + ".json")
-            if snapshot.exists():
-                snapshot.unlink()
+    with get_db() as con:
+        cnt = con.execute("SELECT COUNT(*) FROM scenarios").fetchone()[0]
+    if cnt == 0:
         for preset in DEFAULT_PRESETS:
             save_and_run_scenario(preset)
-        _PRESETS_SYNCED = True
 
 
 def list_all_scenarios() -> list[dict]:

@@ -5,6 +5,14 @@ from simulation_engine.database.db_manager import init_database
 from simulation_engine.ingestion.raw_parquet import RawParquetCacheSync, ensure_raw_parquet_cache
 
 MS4_PARQUET_PATH = PROCESSED_DIR / "ms4_15min.parquet"
+NON_TIMESERIES_ERZEUGUNG_PREFIXES = (
+    "01_erzeugung_",
+    "02_erzeugung_",
+    "03_erzeugung_",
+    "04_erzeugung_",
+    "05_erzeugung_",
+    "06_erzeugung_",
+)
 
 RENEWABLE_PREFIXES = [
     ("Biomasse", "biomass_mwh"),
@@ -30,6 +38,15 @@ def _find_col(columns: list[str], prefix: str) -> str | None:
         if col.lstrip("\ufeff").strip().lower().startswith(prefix.lower()):
             return col
     return None
+
+
+def _is_ms4_generation_timeseries(path: Path) -> bool:
+    name = path.name.lower()
+    return (
+        "erzeugung" in name
+        and not any(part in name for part in ("installiert", "leistung", "studien"))
+        and not name.startswith(NON_TIMESERIES_ERZEUGUNG_PREFIXES)
+    )
 
 
 def _parse_german_col(col_name: str) -> pl.Expr:
@@ -137,13 +154,7 @@ def run_smard_ingestion(cache_sync: RawParquetCacheSync | None = None) -> dict:
     ist_load_files = [f for f in all_parquets if "smard_verbrauch" in f.name.lower()]
 
     # 2. Dateien fuer Modul Erzeugung (MS4): ALLE Erzeugungs-Dateien (2016-2025)
-    ms4_gen_files = [
-        f for f in all_parquets
-        if "erzeugung" in f.name.lower()
-        and "installiert" not in f.name.lower()
-        and "leistung" not in f.name.lower()
-        and "studien" not in f.name.lower()
-    ]
+    ms4_gen_files = [f for f in all_parquets if _is_ms4_generation_timeseries(f)]
 
     if not ist_gen_files and not ms4_gen_files:
         return {"status": "missing_files", "message": "Keine Erzeugungs-CSV in 01-raw/ gefunden."}

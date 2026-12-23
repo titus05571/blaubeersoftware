@@ -1,10 +1,64 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron'
 import { existsSync } from 'fs'
-import { join } from 'path'
+import { mkdir, readFile, stat, writeFile } from 'fs/promises'
+import { basename, dirname, extname, join } from 'path'
+import type { NativeSaveFileRequest, NativeSaveFileResult, SavedExportRecord } from '../src/shared/fileExport'
 import { getEngineBaseUrl, startPythonSidecar, stopPythonSidecar } from './python-sidecar'
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
 let windowStartup: Promise<void> | null = null
+let exportManifestQueue: Promise<void> = Promise.resolve()
+
+const exportModules = new Set(['dashboard', 'analyse', 'scenario-studio', 'erzeugung', 'netzlast', 'dunkelflaute'])
+const exportManifestPath = (): string => join(app.getPath('userData'), 'saved-exports.json')
+
+function isSavedExportRecord(value: unknown): value is SavedExportRecord {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Partial<SavedExportRecord>
+  return typeof record.moduleId === 'string'
+    && exportModules.has(record.moduleId)
+    && typeof record.fileName === 'string'
+    && typeof record.filePath === 'string'
+    && typeof record.extension === 'string'
+    && typeof record.savedAt === 'string'
+    && typeof record.sizeBytes === 'number'
+}
+async function readSavedExportManifest(): Promise<SavedExportRecord[]> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(exportManifestPath(), 'utf8'))
+    return Array.isArray(raw) ? raw.filter(isSavedExportRecord) : []
+  } catch {
+    return []
+  }
+}
+
+function recordSavedExport(record: SavedExportRecord): Promise<void> {
+  const pending = exportManifestQueue.then(async () => {
+    const manifestPath = exportManifestPath()
+    const records = await readSavedExportManifest()
+    const pathKey = record.filePath.toLowerCase()
+    const next = [...records.filter((item) => item.filePath.toLowerCase() !== pathKey), record].slice(-500)
+    await mkdir(dirname(manifestPath), { recursive: true })
+    await writeFile(manifestPath, JSON.stringify(next, null, 2), 'utf8')
+  })
+  exportManifestQueue = pending.catch((error: unknown) => {
+    console.error('[Electron] Export-Metadaten konnten nicht gespeichert werden:', error)
+  })
+  return pending
+}
+
+async function getSavedExports(): Promise<SavedExportRecord[]> {
+  await exportManifestQueue
+  const records = await readSavedExportManifest()
+  return Promise.all(records.map(async (record) => {
+    try {
+      const current = await stat(record.filePath)
+      return { ...record, exists: current.isFile(), sizeBytes: current.size, modifiedAt: current.mtime.toISOString() }
+    } catch {
+      return { ...record, exists: false }
+    }
+  }))
+}
 
 function showOrStartWindow(): void {
   const existingWindow = BrowserWindow.getAllWindows()[0]
@@ -30,6 +84,32 @@ if (!hasSingleInstanceLock) {
 }
 
 ipcMain.handle('get-engine-url', () => getEngineBaseUrl())
+ipcMain.handle('get-saved-exports', () => getSavedExports())
+ipcMain.handle('save-file', async (_event, request: NativeSaveFileRequest): Promise<NativeSaveFileResult> => {
+  const owner = BrowserWindow.getFocusedWindow()
+  const options = {
+    title: request.title,
+    defaultPath: request.defaultPath,
+    filters: request.filters,
+  }
+  const result = owner
+    ? await dialog.showSaveDialog(owner, options)
+    : await dialog.showSaveDialog(options)
+  if (result.canceled || !result.filePath) return { canceled: true }
+  await writeFile(result.filePath, request.contents)
+  const current = await stat(result.filePath)
+  await recordSavedExport({
+    moduleId: request.moduleId,
+    fileName: basename(result.filePath),
+    filePath: result.filePath,
+    extension: extname(result.filePath).replace(/^\./, '').toLowerCase(),
+    savedAt: new Date().toISOString(),
+    sizeBytes: current.size,
+    exists: true,
+    modifiedAt: current.mtime.toISOString(),
+  })
+  return { canceled: false, filePath: result.filePath }
+})
 
 async function createWindow(): Promise<void> {
   Menu.setApplicationMenu(null)

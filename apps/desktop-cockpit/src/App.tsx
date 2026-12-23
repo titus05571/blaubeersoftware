@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import AppShell from "./components/layout/AppShell";
+import type { NativeSaveFileRequest, NativeSaveFileResult, SavedExportRecord } from "./shared/fileExport";
 
 declare global {
   interface Window {
     blaubeerBridge?: {
       getEngineUrl: () => Promise<string>;
+      saveFile: (request: NativeSaveFileRequest) => Promise<NativeSaveFileResult>;
+      getSavedExports: () => Promise<SavedExportRecord[]>;
     };
   }
 }

@@ -8,14 +8,20 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from simulation_engine.config import PROCESSED_DIR, RAW_DIR, SMARD_PARQUET_PATH
 from simulation_engine.database.db_manager import get_db, init_database
 from simulation_engine.domain.generation_ms4 import (
+    _compute_year_frame,
+    _load_constant_2025_annual_generation,
     evaluate_ms4_scenario,
     export_ms4_outputs_to_csv,
+    get_complete_weather_years,
     get_ms4_year_binary,
+    load_installed_capacities,
     load_study_scenarios,
 )
+from simulation_engine.domain.generation_costs_service import calculate_generation_economics
 from simulation_engine.domain.lineage_service import build_live_lineage_graph
 from simulation_engine.domain.scenario_simulator import (
     ScenarioInput,
@@ -67,6 +73,12 @@ def _parquet_is_up_to_date() -> bool:
 
 def _http_422(exc: Exception) -> HTTPException:
     return HTTPException(status_code=422, detail=f"{type(exc).__name__}: {exc}")
+
+
+class GenerationEconomicsRequest(BaseModel):
+    target_year: int
+    weather_year: int
+    target_capacities_mw: dict[str, float]
 
 
 @asynccontextmanager
@@ -199,7 +211,47 @@ def post_ms4_export(
     weather_year: str = Query(default="all"),
 ):
     try:
-        return export_ms4_outputs_to_csv(scenario_id, weather_year)
+        return Response(
+            content=export_ms4_outputs_to_csv(scenario_id, weather_year),
+            media_type="text/csv",
+        )
+    except Exception as exc:
+        raise _http_422(exc) from exc
+
+
+@app.post("/generation-costs/evaluate")
+def post_generation_costs_evaluate(req: GenerationEconomicsRequest):
+    try:
+        capacities = load_installed_capacities()
+        available_years = get_complete_weather_years(capacities)
+        if req.weather_year not in available_years:
+            raise ValueError(f"Wetterjahr {req.weather_year} ist nicht verfügbar.")
+        cap_2025 = capacities.get(2025)
+        if cap_2025 is None:
+            raise ValueError("Installierte Leistungen für 2025 fehlen.")
+        target_capacities = dict(req.target_capacities_mw)
+        target_capacities.setdefault("other_ee", cap_2025["other_ee"])
+
+        _, generation = _compute_year_frame(
+            req.weather_year,
+            target_capacities,
+            capacities[req.weather_year],
+            cap_2025,
+            _load_constant_2025_annual_generation(),
+        )
+        annual_generation_mwh = {
+            "pv": float(generation["pv_mwh"].sum()),
+            "wind_onshore": float(generation["wind_onshore_mwh"].sum()),
+            "wind_offshore": float(generation["wind_offshore_mwh"].sum()),
+            "biomass": float(generation["biomass_mwh"].sum()),
+            "hydro": float(generation["hydro_mwh"].sum()),
+            "other_ee": float(generation["other_ee_mwh"].sum()),
+        }
+        return calculate_generation_economics(
+            target_year=req.target_year,
+            target_capacities_mw=target_capacities,
+            annual_generation_mwh=annual_generation_mwh,
+        )
     except Exception as exc:
         raise _http_422(exc) from exc
 

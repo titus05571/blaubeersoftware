@@ -83,7 +83,10 @@ export type ScenarioResult = {
   capex_bn: number;
   opex_bn: number;
   total_cost_bn: number;
+  storage_total_cost_bn?: number;
+  system_total_cost_bn?: number;
   cost_eur_per_mwh: number;
+  generation_economics?: GenerationEconomics;
   generation_split_twh: { pv: number; wind_onshore: number; wind_offshore: number; bio_hydro: number };
   triangle_scores?: { climate: number; security: number; economy: number };
   verbrauch?: {
@@ -94,6 +97,30 @@ export type ScenarioResult = {
     wp_twh?: number | null;
     zeitstempel_geprueft?: boolean;
   };
+};
+
+export type GenerationEconomics = {
+  available?: boolean;
+  message?: string;
+  generation_capex_total_bn: number;
+  generation_annuity_bn: number;
+  generation_opex_fix_bn: number;
+  generation_opex_var_bn: number;
+  generation_fuel_bn: number;
+  generation_opex_bn: number;
+  generation_total_cost_bn: number;
+  by_technology: Record<string, {
+    label: string;
+    base_mw: number;
+    target_mw: number;
+    added_mw: number;
+    capex_bn: number;
+    annuity_bn_a: number;
+    opex_fix_bn_a: number;
+    opex_var_bn_a: number;
+    fuel_bn_a: number;
+    total_cost_bn_a: number;
+  }>;
 };
 
 export type ScenarioRecord = {
@@ -115,6 +142,7 @@ type Props = {
   onSelectScenario: (id: string) => void;
   onScenarioSaved: (saved: ScenarioRecord) => void;
   onScenarioDeleted: (deletedId: string) => void;
+  onReady?: () => void;
 };
 
 const CARD: CSSProperties = { background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: 10, padding: "10px 14px" };
@@ -156,6 +184,7 @@ export default function ScenarioStudioView({
   onSelectScenario,
   onScenarioSaved,
   onScenarioDeleted,
+  onReady,
 }: Props) {
   const activeRecord = scenarios.find((s) => s.params.scenario_id === activeScenarioId) ?? scenarios[0];
   const [draft, setDraft] = useState<ScenarioParams | null>(activeRecord ? activeRecord.params : null);
@@ -172,8 +201,16 @@ export default function ScenarioStudioView({
   const [csvNote, setCsvNote] = useState<string>("");
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [initialLoads, setInitialLoads] = useState({ evaluation: false, costs: false, netzlast: false, generation: false });
+  const [generationCostState, setGenerationCostState] = useState<{
+    key: string;
+    data?: GenerationEconomics;
+    error?: string;
+    loading?: boolean;
+  } | null>(null);
 
   useEffect(() => {
+    if (!engineUrl) return;
     let cancelled = false;
 
     fetch(engineUrl + "/ms4/evaluate?scenario_id=mittel_2030")
@@ -194,20 +231,51 @@ export default function ScenarioStudioView({
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setInitialLoads((state) => ({ ...state, evaluation: true }));
+      });
 
     fetchStorageCostCatalog(engineUrl)
       .then((cat) => !cancelled && setCostCatalog(cat))
-      .catch((err) => !cancelled && setCostError(String(err)));
+      .catch((err) => !cancelled && setCostError(String(err)))
+      .finally(() => {
+        if (!cancelled) setInitialLoads((state) => ({ ...state, costs: true }));
+      });
 
     fetchRealNetzlastMwh(engineUrl)
       .then((nl) => !cancelled && setNetzlastMwh(nl))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setInitialLoads((state) => ({ ...state, netzlast: true }));
+      });
 
     return () => {
       cancelled = true;
     };
   }, [engineUrl]);
+
+  useEffect(() => {
+    if (!engineUrl || !initialLoads.evaluation || initialLoads.generation) return;
+    if (!refCaps || !weatherYearsConfirmed || weatherYears.length === 0) {
+      setInitialLoads((state) => (state.generation ? state : { ...state, generation: true }));
+      return;
+    }
+
+    let cancelled = false;
+    const effWy = weatherYears.includes(draft?.weather_year ?? 2023)
+      ? draft?.weather_year ?? 2023
+      : weatherYears[weatherYears.length - 1] ?? 2023;
+    fetchRealWeatherYearSeries(engineUrl, effWy, refCaps)
+      .then((series) => !cancelled && setGenSeries(series))
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setInitialLoads((state) => (state.generation ? state : { ...state, generation: true }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [engineUrl, initialLoads.evaluation, initialLoads.generation, refCaps, weatherYearsConfirmed, weatherYears, draft?.weather_year]);
 
   useEffect(() => {
     if (activeRecord) {
@@ -219,18 +287,19 @@ export default function ScenarioStudioView({
 
   const draftWeatherYear = draft?.weather_year ?? 2023;
   useEffect(() => {
-    if (!refCaps) return;
-    let cancelled = false;
-    const effWy = weatherYears.includes(draftWeatherYear)
+    if (!refCaps || !initialLoads.generation) return;
+    const effectiveYear = weatherYears.includes(draftWeatherYear)
       ? draftWeatherYear
       : weatherYears[weatherYears.length - 1] ?? 2023;
-    fetchRealWeatherYearSeries(engineUrl, effWy, refCaps)
-      .then((s) => !cancelled && setGenSeries(s))
+    if (genSeries?.weatherYear === effectiveYear) return;
+    let cancelled = false;
+    fetchRealWeatherYearSeries(engineUrl, effectiveYear, refCaps)
+      .then((series) => !cancelled && setGenSeries(series))
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [engineUrl, draftWeatherYear, refCaps, weatherYears]);
+  }, [engineUrl, draftWeatherYear, refCaps, weatherYears, initialLoads.generation, genSeries?.weatherYear]);
 
   // Identische 15-Min-Simulation wie im Modul "Speicher & Dunkelflaute" (live bei jeder Regleränderung)
   const liveSim = useMemo(() => {
@@ -271,6 +340,60 @@ export default function ScenarioStudioView({
       },
     };
   }, [draft, liveResult, costCatalog, genSeries, netzlastMwh]);
+
+  const generationCostRequestKey = draft
+    ? JSON.stringify({
+        target_year: draft.target_year,
+        weather_year: draft.weather_year,
+        target_capacities_mw: {
+          pv: draft.pv_gw * 1000,
+          wind_onshore: draft.wind_onshore_gw * 1000,
+          wind_offshore: draft.wind_offshore_gw * 1000,
+          biomass: draft.biomass_gw * 1000,
+          hydro: draft.hydro_gw * 1000,
+        },
+      })
+    : "";
+  const hasLiveSimulation = Boolean(liveSim);
+
+  useEffect(() => {
+    if (!engineUrl || !generationCostRequestKey || !hasLiveSimulation) return;
+    const controller = new AbortController();
+    const requestKey = generationCostRequestKey;
+    const timer = window.setTimeout(() => {
+      setGenerationCostState({ key: requestKey, loading: true });
+      fetch(engineUrl + "/generation-costs/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: requestKey,
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          const body = await res.json();
+          if (!res.ok) throw new Error(typeof body?.detail === "string" ? body.detail : "Erzeugungskosten konnten nicht berechnet werden.");
+          return body as GenerationEconomics;
+        })
+        .then((data) => {
+          if (!controller.signal.aborted) setGenerationCostState({ key: requestKey, data });
+        })
+        .catch((cause) => {
+          if (!controller.signal.aborted) {
+            setGenerationCostState({ key: requestKey, error: cause instanceof Error ? cause.message : String(cause) });
+          }
+        });
+    }, 140);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [engineUrl, generationCostRequestKey, hasLiveSimulation]);
+
+  const currentGenerationCostState = generationCostState?.key === generationCostRequestKey ? generationCostState : null;
+  const generationEconomics = currentGenerationCostState?.data ?? (!isDirty ? liveResult?.generation_economics : undefined);
+
+  useEffect(() => {
+    if (activeRecord && Object.values(initialLoads).every(Boolean) && (currentGenerationCostState?.data || currentGenerationCostState?.error)) onReady?.();
+  }, [activeRecord, initialLoads, currentGenerationCostState?.data, currentGenerationCostState?.error, onReady]);
 
   const updateCsvConsumptionStatus = useCallback((status: CsvStatus) => {
     setCsvConsumptionStatus((prev) =>
@@ -457,9 +580,12 @@ export default function ScenarioStudioView({
             capex_bn: liveSim.sim.costs.capexAnnualBnEur,
             opex_bn: liveSim.sim.costs.opexAnnualBnEur,
             total_cost_bn: liveSim.sim.costs.totalSystemFlexAndBackupAnnualBnEur,
+            storage_total_cost_bn: liveSim.sim.costs.totalStorageAnnualBnEur,
+            system_total_cost_bn:
+              liveSim.sim.costs.totalSystemFlexAndBackupAnnualBnEur + (saved.result.generation_economics?.generation_total_cost_bn ?? 0),
             cost_eur_per_mwh:
               liveSim.sim.totalDemandTwh > 0
-                ? (liveSim.sim.costs.totalSystemFlexAndBackupAnnualBnEur * 1e9) / (liveSim.sim.totalDemandTwh * 1e6)
+                ? ((liveSim.sim.costs.totalSystemFlexAndBackupAnnualBnEur + (saved.result.generation_economics?.generation_total_cost_bn ?? 0)) * 1e9) / (liveSim.sim.totalDemandTwh * 1e6)
                 : saved.result.cost_eur_per_mwh,
             generation_split_twh: liveSim.genSplitTwh,
           }
@@ -515,7 +641,9 @@ export default function ScenarioStudioView({
   const genSplit = liveSim ? liveSim.genSplitTwh : r.generation_split_twh;
   const storageSuppliedTwh = liveSim ? liveSim.storageSuppliedTwh : r.storage_supplied_twh;
   const storageTotalBn = sim ? sim.costs.totalStorageAnnualBnEur : staticCosts.totalStaticStorageAnnualBnEur;
-  const systemTotalBn = sim ? sim.costs.totalSystemFlexAndBackupAnnualBnEur : staticCosts.totalStaticStorageAnnualBnEur;
+  const systemFlexBackupBn = sim ? sim.costs.totalSystemFlexAndBackupAnnualBnEur : staticCosts.totalStaticStorageAnnualBnEur;
+  const generationTotalBn = generationEconomics?.available === false ? undefined : generationEconomics?.generation_total_cost_bn;
+  const systemTotalBn = generationTotalBn === undefined ? undefined : systemFlexBackupBn + generationTotalBn;
 
   return (
     <div style={{ padding: "12px 20px", height: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, fontFamily: FONT, color: "#0f172a", overflow: "hidden" }}>
@@ -600,7 +728,7 @@ export default function ScenarioStudioView({
           <div style={{ fontSize: 20, fontWeight: 800, color: "#5b21b6" }}>{fmt2(storageTotalBn)} Mrd. €/a</div>
           <div style={{ fontSize: 11, color: "#4c1d95" }}>
             {sim ? (
-              <>Inkl. OCGT/CO₂/Imp: <strong>{fmt2(systemTotalBn)} Mrd. €</strong></>
+              <>Inkl. OCGT/CO₂/Imp: <strong>{fmt2(systemFlexBackupBn)} Mrd. €</strong></>
             ) : (
               "Lade 15-Min-Zeitreihe …"
             )}
@@ -699,7 +827,7 @@ export default function ScenarioStudioView({
                     }}
                     style={{ padding: "2px 6px", fontSize: 11, borderRadius: 5, border: "1px solid #93c5fd", background: "#eff6ff", color: "#1d4ed8", fontWeight: 600 }}
                   >
-                    <option value="" disabled>Werte aus studienziele.csv …</option>
+                    <option value="" disabled>Werte aus Studienzielen …</option>
                     {studyTargets.map((st) => (
                       <option key={st.scenario_id} value={st.scenario_id}>{st.name}</option>
                     ))}
@@ -908,10 +1036,45 @@ export default function ScenarioStudioView({
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid #ddd6fe", paddingTop: 5, color: "#4c1d95", fontSize: 13 }}>
                   <strong>Systemkosten (Speicher + Backup)</strong>
-                  <strong>{fmt2(systemTotalBn)} Mrd. €/a</strong>
+                  <strong>{fmt2(systemFlexBackupBn)} Mrd. €/a</strong>
                 </div>
               </>
             )}
+            <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: 7, marginTop: 2 }}>
+              <strong style={{ display: "block", marginBottom: 5, color: "#0f172a" }}>Erzeugungskosten (CSV, annuitätisch)</strong>
+              {generationEconomics?.available === false ? (
+                <div role="status" style={{ color: "#92400e", fontSize: 11.5 }}>{generationEconomics.message ?? "Erzeugungskostenparameter für dieses Zieljahr fehlen."}</div>
+              ) : generationEconomics ? (
+                <>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                    <span>CAPEX Netto-Zubau (einmalig)</span><strong>{fmt2(generationEconomics.generation_capex_total_bn)} Mrd. €</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                    <span>Kapitalkosten (Annuität)</span><strong>{fmt2(generationEconomics.generation_annuity_bn)} Mrd. €/a</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                    <span>Fixe OPEX</span><strong>{fmt2(generationEconomics.generation_opex_fix_bn)} Mrd. €/a</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                    <span>Variable OPEX</span><strong>{fmt2(generationEconomics.generation_opex_var_bn)} Mrd. €/a</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                    <span>Brennstoff</span><strong>{fmt2(generationEconomics.generation_fuel_bn)} Mrd. €/a</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid #ddd6fe", paddingTop: 5, marginTop: 4, color: "#5b21b6", fontSize: 12.5 }}>
+                    <strong>Summe Erzeugungskosten</strong><strong>{fmt2(generationEconomics.generation_total_cost_bn)} Mrd. €/a</strong>
+                  </div>
+                </>
+              ) : (
+                <div role={currentGenerationCostState?.error ? "alert" : "status"} style={{ color: currentGenerationCostState?.error ? "#b91c1c" : "#64748b", fontSize: 11.5 }}>
+                  {currentGenerationCostState?.error ?? "Berechne Erzeugungskosten für Wetterjahr " + draft.weather_year + " …"}
+                </div>
+              )}
+              <div style={{ display: "flex", justifyContent: "space-between", borderTop: "2px solid #e2e8f0", paddingTop: 6, marginTop: 6, color: "#0f172a", fontSize: 13 }}>
+                <strong>Gesamtsystem inkl. Erzeugung</strong>
+                <strong>{systemTotalBn === undefined ? "…" : fmt2(systemTotalBn) + " Mrd. €/a"}</strong>
+              </div>
+            </div>
           </div>
         </div>
       </div>

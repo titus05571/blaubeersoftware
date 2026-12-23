@@ -6,10 +6,10 @@ Vollständig lokal ausführbare Desktop-Plattform zur deterministischen Simulati
 
 - **Szenario-Studio** — Zentraler Parameter-Hub für Verbrauch, Erzeugung, gekoppelten Groß-/Heimspeicher-Mix (inkl. CSV-Rückschreibung), Kurz-/Langzeitspeicher, DSM & WACC sowie energetische Jahresbilanz und CSV-Speicherkosten
 - **Anteil EE (Ist-Analyse)** — Auswertung historischer SMARD-Zeitreihen (2020–2026) mit Flächendarstellung, Glättung, Histogramm und Export
-- **Erzeugung** — Skalierung von 10 Wetterjahren (2016–2025) auf Szenario- und Studienziele (`studienziele.csv`, konstante Bio-/Wasser-Basis 2025) inkl. CSV-Export
+- **Erzeugung** — Skalierung der zehn Wetterjahre 2016–2025 auf Szenarioziele (`Erzeugung/03_Erzeugung_Zielleistung.csv`, konstante Jahresmengen aus `Erzeugung/04_Erzeugung_Konstante_Jahreserzeugung.csv`) inkl. CSV-Export
 - **Netzlastmodell** — 15-Min-Verbrauchsprojektion (`01_Netzlast.csv`), Spitzenlast-Fokus und Szenariovergleich
 - **Speicher & Dunkelflaute** — Chronologische Kaskadensimulation (Water-Filling-DSM, Batterie, PHS, Elektrolyse/H₂-Kaverne, CCGT), Jahresdauerlinie (RLDC), PyPSA-Speicherkosten und CSV-Inspektor
-- **Data Lineage** — Interaktiver Abhängigkeitsgraph von `01-raw` über Parquet/DuckDB bis zu allen Berechnungsmodulen
+- **Datenherkunft (Data Lineage)** — Über die Schaltfläche in jedem Modul als Popup verfügbar; zeigt den Abhängigkeitsgraphen von `01-raw` über Parquet/DuckDB bis zum ausgewählten Modul
 
 ## Tech Stack
 
@@ -27,7 +27,7 @@ blaubeersoftware/
 ├── apps/desktop-cockpit/       # Electron (Python-Sidecar) + React/TypeScript Frontend
 ├── services/simulation-engine/ # FastAPI, Polars-Ingest, DuckDB & Simulationsmodelle
 └── workspace-data/
-    ├── 01-raw/                 # SMARD-CSVs, 01_Netzlast.csv, studienziele.csv, costs_*.csv
+    ├── 01-raw/                 # Eingaben in SMARD_Daten/, Erzeugung/, Verbrauch/ und Speicher/
     ├── 02-processed/           # Rohdaten-Parquets, 15-Min-Zeitreihen & blaubeer.duckdb
     ├── 04-scenarios/           # Gespeicherte Szenario-Snapshots (JSON)
     └── 05-exports/             # Exportierte Ergebnis- und Kosten-CSVs
