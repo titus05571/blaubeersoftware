@@ -46,6 +46,27 @@ def init_database() -> None:
             )
         """)
 
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS scenario_versions (
+                version_id VARCHAR PRIMARY KEY,
+                scenario_id VARCHAR NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                params_json VARCHAR NOT NULL,
+                result_json VARCHAR NOT NULL,
+                run_id VARCHAR NOT NULL
+            )
+        """)
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS simulation_runs (
+                run_id VARCHAR PRIMARY KEY,
+                scenario_id VARCHAR NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                params_json VARCHAR NOT NULL,
+                result_json VARCHAR NOT NULL,
+                provenance_json VARCHAR NOT NULL
+            )
+        """)
+
         if SMARD_PARQUET_PATH.exists():
             parquet_sql_path = SMARD_PARQUET_PATH.as_posix()
             con.execute(

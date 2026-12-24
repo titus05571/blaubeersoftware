@@ -7,14 +7,16 @@ import { join, resolve } from 'path'
 let pyProcess: ChildProcess | null = null
 let engineBaseUrl = ''
 
-async function isEngineAvailable(url: string): Promise<boolean> {
+async function getEngineState(url: string): Promise<{ responding: boolean; ready: boolean }> {
   try {
     const res = await fetch(url + '/health')
-    if (!res.ok) return false
-    const health = await res.json() as { status?: unknown; smard_loaded?: unknown }
-    return health.status === 'ok' && typeof health.smard_loaded === 'boolean'
+    if (!res.ok) return { responding: false, ready: false }
+    const health = await res.json() as { status?: unknown; ready?: unknown; smard_loaded?: unknown }
+    const responding = (health.status === 'ok' || health.status === 'starting' || health.status === 'error')
+      && typeof health.smard_loaded === 'boolean'
+    return { responding, ready: responding && health.status === 'ok' && health.ready !== false }
   } catch {
-    return false
+    return { responding: false, ready: false }
   }
 }
 
@@ -28,22 +30,10 @@ function isPortAvailable(port: number): Promise<boolean> {
   })
 }
 
-async function waitForHealth(url: string, child: ChildProcess, timeoutMs = 60000): Promise<void> {
-  const start = Date.now()
-  while (Date.now() - start < timeoutMs) {
-    if (await isEngineAvailable(url)) return
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error('Python-Service wurde beim Start beendet. Siehe Python-Log für Details.')
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-  throw new Error('Python-Service hat nicht rechtzeitig geantwortet.')
-}
-
 async function waitForExistingEngineOrFreePort(url: string, port: number, timeoutMs = 60000): Promise<boolean> {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
-    if (await isEngineAvailable(url)) return true
+    if ((await getEngineState(url)).responding) return true
     if (await isPortAvailable(port)) return false
     await new Promise((r) => setTimeout(r, 200))
   }
@@ -54,14 +44,15 @@ export async function startPythonSidecar(extraEnv: Record<string, string> = {}):
   const port = app.isPackaged ? 8001 : 8000
   engineBaseUrl = 'http://127.0.0.1:' + String(port)
 
-  if (await isEngineAvailable(engineBaseUrl)) {
+  const initialState = await getEngineState(engineBaseUrl)
+  if (initialState.responding) {
     console.info('[Python] Verwende laufende Engine auf ' + engineBaseUrl)
     return engineBaseUrl
   }
 
   if (!(await isPortAvailable(port))) {
-    const engineReady = await waitForExistingEngineOrFreePort(engineBaseUrl, port)
-    if (engineReady) {
+    const engineResponding = await waitForExistingEngineOrFreePort(engineBaseUrl, port)
+    if (engineResponding) {
       console.info('[Python] Verwende laufende Engine auf ' + engineBaseUrl)
       return engineBaseUrl
     }
@@ -108,12 +99,9 @@ export async function startPythonSidecar(extraEnv: Record<string, string> = {}):
     console.error('[Python]', chunk.toString())
   })
 
-  try {
-    await waitForHealth(engineBaseUrl, engineProcess)
-  } catch (error) {
-    stopPythonSidecar()
-    throw error
-  }
+  engineProcess.once('error', (error) => {
+    console.error('[Python] Engine-Prozess konnte nicht gestartet werden:', error)
+  })
   return engineBaseUrl
 }
 

@@ -1,5 +1,6 @@
 import { evaluateScenario, fetchNetzlastFromDuckDb } from "../netzlast/netzlastModel";
 import type { ScenarioRecord } from "../scenario-studio/ScenarioStudioView";
+import { getCachedEngineResource } from "../../shared/engineResourceCache";
 
 export type CostYearNumber = number;
 export type TechCostParams = Record<string, number>;
@@ -490,9 +491,11 @@ export function buildParamsFromStudioScenario(
 }
 
 export async function fetchStorageCostCatalog(engineUrl: string): Promise<StorageCostCatalog> {
+  return getCachedEngineResource(engineUrl, "storage-cost-catalog", async () => {
   const res = await fetch(engineUrl + "/storage-costs");
   if (!res.ok) throw new Error("costs_<Jahr>_software_speicher.csv konnten nicht geladen werden.");
   return res.json();
+  });
 }
 
 export async function fetchAvailableWeatherYearsAndRef(engineUrl: string): Promise<{
@@ -500,17 +503,26 @@ export async function fetchAvailableWeatherYearsAndRef(engineUrl: string): Promi
   refPvGw: number;
   refWindOnGw: number;
   refWindOffGw: number;
+  scenarios?: Array<{
+    scenario_id: string;
+    name: string;
+    target_year: number;
+    p_inst_neu_mw: { pv: number; wind_onshore: number; wind_offshore: number };
+  }>;
 }> {
-  const res = await fetch(engineUrl + "/ms4/evaluate?scenario_id=mittel_2030");
-  const data = await res.json();
-  if (!data.ready) throw new Error(data.message || "SMARD-Erzeugungsdaten fehlen.");
-  const mw = data.detail.p_neu_mw;
-  return {
-    years: data.available_weather_years,
-    refPvGw: mw.pv / 1000,
-    refWindOnGw: mw.wind_onshore / 1000,
-    refWindOffGw: mw.wind_offshore / 1000,
-  };
+  return getCachedEngineResource(engineUrl, "ms4-evaluation:mittel_2030", async () => {
+    const res = await fetch(engineUrl + "/ms4/evaluate?scenario_id=mittel_2030");
+    const data = await res.json();
+    if (!data.ready) throw new Error(data.message || "SMARD-Erzeugungsdaten fehlen.");
+    const mw = data.detail.p_neu_mw;
+    return {
+      years: data.available_weather_years,
+      refPvGw: mw.pv / 1000,
+      refWindOnGw: mw.wind_onshore / 1000,
+      refWindOffGw: mw.wind_offshore / 1000,
+      scenarios: data.scenarios,
+    };
+  });
 }
 
 export async function fetchRealWeatherYearSeries(
@@ -518,6 +530,7 @@ export async function fetchRealWeatherYearSeries(
   weatherYear: number,
   refCaps: { refPvGw: number; refWindOnGw: number; refWindOffGw: number }
 ): Promise<WeatherYearSeries> {
+  return getCachedEngineResource(engineUrl, "ms4-weather-series:" + String(weatherYear), async () => {
   const res = await fetch(engineUrl + "/ms4/binary?scenario_id=mittel_2030&weather_year=" + String(weatherYear));
   if (!res.ok) throw new Error("Zeitreihe fuer Wetterjahr " + String(weatherYear) + " konnte nicht geladen werden.");
   const buf = await res.arrayBuffer();
@@ -537,12 +550,15 @@ export async function fetchRealWeatherYearSeries(
     refWindOnCapGw: refCaps.refWindOnGw,
     refWindOffCapGw: refCaps.refWindOffGw,
   };
+  });
 }
 
 export async function fetchRealNetzlastMwh(engineUrl: string): Promise<Float64Array> {
+  return getCachedEngineResource(engineUrl, "simulation-netzlast-mwh", async () => {
   const parsed = await fetchNetzlastFromDuckDb(engineUrl);
   if (!parsed || parsed.count === 0) throw new Error("01_Netzlast.csv konnte nicht geladen werden.");
   return evaluateScenario(parsed, { preset: "2025", targetTwh: parsed.meta.baseYearTwh }, "").seriesMwh;
+  });
 }
 
 function findMaxWindowSum(arr: Float64Array, windowSteps: number): { maxSum: number; startIdx: number } {

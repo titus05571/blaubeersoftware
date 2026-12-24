@@ -55,6 +55,16 @@ export async function saveCsvTextWithDialog(
   });
 }
 
+export async function saveJsonWithDialog(title: string, defaultPath: string, value: unknown, moduleId: ExportModuleId): Promise<string | null> {
+  return saveWithDialog({
+    title,
+    defaultPath,
+    moduleId,
+    filters: [{ name: "JSON-Berichte", extensions: ["json"] }],
+    contents: JSON.stringify(value, null, 2),
+  });
+}
+
 export async function saveCanvasPngWithDialog(
   title: string,
   defaultPath: string,

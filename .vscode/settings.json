@@ -7,5 +7,6 @@
     "**/release/**": true,
     "**/dist/**": true,
     "**/build/**": true
-  }
+  },
+  "codeQL.githubDatabase.download": "never"
 }

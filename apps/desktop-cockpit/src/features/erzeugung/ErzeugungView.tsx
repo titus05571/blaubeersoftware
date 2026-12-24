@@ -2,6 +2,7 @@ import { Code, H2, HTMLTable } from "@blueprintjs/core";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import ScenarioBadge from "../../components/layout/ScenarioBadge";
 import { fileNameFromPath, saveCanvasPngWithDialog, saveCsvTextWithDialog } from "../../shared/fileExport";
+import { clearEngineResourceCache } from "../../shared/engineResourceCache";
 import type { ScenarioRecord } from "../scenario-studio/ScenarioStudioView";
 import Ms4InteractiveChart from "./Ms4InteractiveChart";
 
@@ -164,6 +165,7 @@ export default function ErzeugungView({
   const reingest = async () => {
     setNote("Lese CSVs neu ein …");
     const info = await (await fetch(engineUrl + "/ingest-smard", { method: "POST" })).json();
+    if (info.status === "ok") clearEngineResourceCache(engineUrl);
     setNote(info.status === "ok" ? "CSVs aktualisiert." : info.message || "Fehler beim Import.");
     await load();
   };

@@ -12,6 +12,7 @@ from simulation_engine.domain.generation_ms4 import (
 )
 from simulation_engine.domain.storage_costs_service import get_cost_record_for_year
 from simulation_engine.domain.generation_costs_service import calculate_generation_economics
+from simulation_engine.domain.transparency_service import record_simulation, record_scenario_version
 from simulation_engine.ingestion.raw_parquet import raw_parquet_path
 
 SCENARIOS_DIR = DATA_DIR / "04-scenarios"
@@ -63,6 +64,7 @@ class ScenarioInput(BaseModel):
     dsm_rebound_factor: float = 1.0
     wacc_pct: float = 6.0
     studio_metrics: StudioSimulationMetrics | None = None
+    require_clean_data: bool = False
 
 
 DEFAULT_PRESETS: list[ScenarioInput] = [
@@ -430,7 +432,8 @@ def save_and_run_scenario(params: ScenarioInput) -> dict:
     if params.studio_metrics is not None:
         result = _merge_studio_metrics(result, params.studio_metrics)
     SCENARIOS_DIR.mkdir(parents=True, exist_ok=True)
-    scenario_params = params.model_dump(exclude={"studio_metrics"})
+    scenario_params = params.model_dump(exclude={"studio_metrics", "require_clean_data"})
+    audit = record_simulation(scenario_params, result, get_db)
     record = {"params": scenario_params, "result": result}
     (SCENARIOS_DIR / (params.scenario_id + ".json")).write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -450,6 +453,8 @@ def save_and_run_scenario(params: ScenarioInput) -> dict:
                 json.dumps(result, ensure_ascii=False),
             ],
         )
+    record_scenario_version(scenario_params, result, audit["run_id"], get_db)
+    record["audit"] = audit
     return record
 
 

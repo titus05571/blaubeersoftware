@@ -1,6 +1,7 @@
 import { H2 } from "@blueprintjs/core";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { FONT } from "../baseline-analysis/smardDataModel";
+import { getActiveScenario, finiteOrDefault } from "./scenarioStudioModel";
 import {
   BATTERY_INIT_SOC_PCT,
   DSM_REBOUND_FACTOR,
@@ -14,13 +15,16 @@ import {
   evaluateBatteryCRate,
   fetchRealNetzlastMwh,
   fetchRealWeatherYearSeries,
+  fetchAvailableWeatherYearsAndRef,
   fetchStorageCostCatalog,
-  runQuarterHourSimulation,
   snapToCostYear,
   type StorageCostCatalog,
   type WeatherYearSeries,
 } from "../dunkelflaute/dunkelflauteModel";
+import { useQuarterHourSimulation } from "../dunkelflaute/useSimulationTasks";
 import VerbrauchCsvBlock, { type CsvStatus } from "./VerbrauchCsvBlock";
+import { clearEngineResourceCache } from "../../shared/engineResourceCache";
+import { saveJsonWithDialog } from "../../shared/fileExport";
 
 export type ScenarioParams = {
   scenario_id: string;
@@ -125,7 +129,11 @@ export type GenerationEconomics = {
 export type ScenarioRecord = {
   params: ScenarioParams;
   result: ScenarioResult;
+  audit?: { run_id: string; provenance: { source_files: Array<{ path: string; sha256: string; size_bytes: number }>; assumptions: string[]; created_at: string } };
 };
+
+type QualityReport = { ready: boolean; errors: number; warnings: number; checked_at: string; checks: Array<{ severity: string; code?: string; message: string; file?: string }> };
+type ScenarioVersion = { version_id: string; created_at: string; run_id: string; params: ScenarioParams; result: ScenarioResult };
 
 type StudyTargetPkg = {
   scenario_id: string;
@@ -136,6 +144,7 @@ type StudyTargetPkg = {
 
 type Props = {
   engineUrl: string;
+  isActive?: boolean;
   scenarios: ScenarioRecord[];
   activeScenarioId: string;
   onSelectScenario: (id: string) => void;
@@ -150,18 +159,52 @@ const INFO_STRIP: CSSProperties = { fontSize: 11, color: "#475569", background: 
 const fmt1 = (v: number) => v.toLocaleString("de-DE", { maximumFractionDigits: 1 });
 const fmt2 = (v: number) => v.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmt0 = (v: number) => v.toLocaleString("de-DE", { maximumFractionDigits: 0 });
-const num = (v: number | undefined, fb: number) => (typeof v === "number" && Number.isFinite(v) ? v : fb);
+const num = finiteOrDefault;
 
 function SliderRow({
   label, value, min, max, step = 1, unit, onChange,
 }: {
   label: string; value: number; min: number; max: number; step?: number; unit: string; onChange: (v: number) => void;
 }) {
+  const [editingValue, setEditingValue] = useState(false);
+  const [inputValue, setInputValue] = useState(String(value));
+
+  useEffect(() => {
+    if (!editingValue) setInputValue(String(value));
+  }, [value, editingValue]);
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "#334155" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 11.5, color: "#334155" }}>
         <span>{label}</span>
-        <strong style={{ color: "#0f172a" }}>{value.toLocaleString("de-DE", { maximumFractionDigits: 2 })} {unit}</strong>
+        <label style={{ display: "flex", alignItems: "center", gap: 4, color: "#0f172a", fontWeight: 700, whiteSpace: "nowrap" }}>
+          <input
+            type="number"
+            aria-label={label + " direkt eingeben"}
+            min={min}
+            max={max}
+            step={step}
+            value={editingValue ? inputValue : String(value)}
+            onFocus={(event) => {
+              setEditingValue(true);
+              setInputValue(String(value));
+              event.currentTarget.select();
+            }}
+            onChange={(event) => {
+              setInputValue(event.currentTarget.value);
+              const nextValue = event.currentTarget.valueAsNumber;
+              if (Number.isFinite(nextValue)) onChange(nextValue);
+            }}
+            onBlur={() => {
+              const parsed = Number(inputValue.replace(",", "."));
+              if (Number.isFinite(parsed)) onChange(parsed);
+              setInputValue(String(Number.isFinite(parsed) ? parsed : value));
+              setEditingValue(false);
+            }}
+            style={{ width: 82, boxSizing: "border-box", padding: "2px 4px", border: "1px solid #cbd5e1", borderRadius: 5, color: "#0f172a", font: "inherit", textAlign: "right" }}
+          />
+          <span>{unit}</span>
+        </label>
       </div>
       <input
         type="range"
@@ -178,6 +221,7 @@ function SliderRow({
 
 export default function ScenarioStudioView({
   engineUrl,
+  isActive = true,
   scenarios,
   activeScenarioId,
   onSelectScenario,
@@ -185,7 +229,7 @@ export default function ScenarioStudioView({
   onScenarioDeleted,
   onReady,
 }: Props) {
-  const activeRecord = scenarios.find((s) => s.params.scenario_id === activeScenarioId) ?? scenarios[0];
+  const activeRecord = getActiveScenario(scenarios, activeScenarioId);
   const [draft, setDraft] = useState<ScenarioParams | null>(activeRecord ? activeRecord.params : null);
   const [liveResult, setLiveResult] = useState<ScenarioResult | null>(activeRecord ? activeRecord.result : null);
   const [studyTargets, setStudyTargets] = useState<StudyTargetPkg[]>([]);
@@ -200,6 +244,12 @@ export default function ScenarioStudioView({
   const [csvNote, setCsvNote] = useState<string>("");
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [strictDataQuality, setStrictDataQuality] = useState(false);
+  const [qualityReport, setQualityReport] = useState<QualityReport | null>(null);
+  const [history, setHistory] = useState<ScenarioVersion[]>([]);
+  const [runAudit, setRunAudit] = useState<ScenarioRecord["audit"]>();
+  const [showHistory, setShowHistory] = useState(false);
+  const [auditMessage, setAuditMessage] = useState("");
   const [initialLoads, setInitialLoads] = useState({ evaluation: false, costs: false, netzlast: false, generation: false });
   const [generationCostState, setGenerationCostState] = useState<{
     key: string;
@@ -212,23 +262,15 @@ export default function ScenarioStudioView({
     if (!engineUrl) return;
     let cancelled = false;
 
-    fetch(engineUrl + "/ms4/evaluate?scenario_id=mittel_2030")
-      .then((r) => r.json())
+    fetchAvailableWeatherYearsAndRef(engineUrl)
       .then((d) => {
         if (cancelled) return;
         if (d.scenarios) setStudyTargets(d.scenarios);
-        if (d.available_weather_years?.length) {
-          setWeatherYears(d.available_weather_years);
-          setWeatherYearsConfirmed(Boolean(d.ready));
+        if (d.years.length) {
+          setWeatherYears(d.years);
+          setWeatherYearsConfirmed(true);
         }
-        if (d.ready && d.detail?.p_neu_mw) {
-          const mw = d.detail.p_neu_mw;
-          setRefCaps({
-            refPvGw: mw.pv / 1000,
-            refWindOnGw: mw.wind_onshore / 1000,
-            refWindOffGw: mw.wind_offshore / 1000,
-          });
-        }
+        setRefCaps({ refPvGw: d.refPvGw, refWindOnGw: d.refWindOnGw, refWindOffGw: d.refWindOffGw });
       })
       .catch(() => {})
       .finally(() => {
@@ -300,31 +342,79 @@ export default function ScenarioStudioView({
     };
   }, [engineUrl, draftWeatherYear, refCaps, weatherYears, initialLoads.generation, genSeries?.weatherYear]);
 
+  useEffect(() => {
+    if (!engineUrl) return;
+    let cancelled = false;
+    fetch(engineUrl + "/platform/data-quality")
+      .then((response) => response.json())
+      .then((report: QualityReport) => { if (!cancelled) setQualityReport(report); })
+      .catch(() => { if (!cancelled) setQualityReport(null); });
+    return () => { cancelled = true; };
+  }, [engineUrl]);
+
+  useEffect(() => {
+    if (!engineUrl || !activeRecord) return;
+    let cancelled = false;
+    fetch(engineUrl + "/scenarios/" + encodeURIComponent(activeRecord.params.scenario_id) + "/history")
+      .then((response) => response.json())
+      .then(async (value: { versions?: ScenarioVersion[] }) => {
+        if (cancelled) return;
+        const versions = value.versions ?? [];
+        setHistory(versions);
+        if (versions[0]) {
+          const reportResponse = await fetch(engineUrl + "/simulation-runs/" + encodeURIComponent(versions[0].run_id) + "/report");
+          if (reportResponse.ok && !cancelled) {
+            const report = await reportResponse.json();
+            setRunAudit({ run_id: report.run_id, provenance: report.provenance });
+          }
+        } else {
+          setRunAudit(undefined);
+        }
+      })
+      .catch(() => { if (!cancelled) setHistory([]); });
+    return () => { cancelled = true; };
+  }, [engineUrl, activeRecord?.params.scenario_id, activeRecord?.result]);
+
   // Identische 15-Min-Simulation wie im Modul "Speicher & Dunkelflaute" (live bei jeder Regleränderung)
-  const liveSim = useMemo(() => {
+  const liveSimInputs = useMemo(() => {
     if (!draft || !liveResult || !costCatalog || !genSeries || !netzlastMwh) return null;
     const sp = buildParamsFromStudioScenario({ params: draft, result: liveResult }, costCatalog);
     const rec = costCatalog.data[String(sp.targetYear)];
     if (!rec) return null;
+    return { sp, rec };
+  }, [draft, liveResult, costCatalog, genSeries, netzlastMwh]);
 
-    const sim = runQuarterHourSimulation(genSeries, netzlastMwh, sp, rec);
+  const liveTask = useQuarterHourSimulation(
+    genSeries,
+    netzlastMwh,
+    isActive ? liveSimInputs?.sp ?? null : null,
+    isActive ? liveSimInputs?.rec ?? null : null,
+  );
+  const liveSimulation = liveTask?.result ?? null;
+  const liveTaskPending = Boolean(isActive && liveSimInputs && (!liveTask || liveTask.pending || liveTask.params !== liveSimInputs.sp || liveTask.gen !== genSeries));
+
+  const liveSim = useMemo(() => {
+    if (!liveTask || !liveSimulation) return null;
+    const sim = liveSimulation;
+    const appliedParams = liveTask.params;
+    const appliedGen = liveTask.gen;
     let lolSteps = 0;
     for (let i = 0; i < sim.count; i += 1) {
       if (sim.resAfterFlex[i] > 0.05) lolSteps += 1;
     }
 
-    const pvRatio = genSeries.refPvCapGw > 0 ? sp.pvGw / genSeries.refPvCapGw : 0;
-    const wonRatio = genSeries.refWindOnCapGw > 0 ? sp.windOnGw / genSeries.refWindOnCapGw : 0;
-    const woffRatio = genSeries.refWindOffCapGw > 0 ? sp.windOffGw / genSeries.refWindOffCapGw : 0;
+    const pvRatio = appliedGen.refPvCapGw > 0 ? appliedParams.pvGw / appliedGen.refPvCapGw : 0;
+    const wonRatio = appliedGen.refWindOnCapGw > 0 ? appliedParams.windOnGw / appliedGen.refWindOnCapGw : 0;
+    const woffRatio = appliedGen.refWindOffCapGw > 0 ? appliedParams.windOffGw / appliedGen.refWindOffCapGw : 0;
     let pvMwh = 0;
     let wonMwh = 0;
     let woffMwh = 0;
     let bioHydroMwh = 0;
-    for (let i = 0; i < genSeries.count; i += 1) {
-      pvMwh += genSeries.pvRefGw[i] * pvRatio * 250.0;
-      wonMwh += genSeries.windOnRefGw[i] * wonRatio * 250.0;
-      woffMwh += genSeries.windOffRefGw[i] * woffRatio * 250.0;
-      bioHydroMwh += (genSeries.bioOtherGw[i] + genSeries.hydroGw[i]) * 250.0;
+    for (let i = 0; i < appliedGen.count; i += 1) {
+      pvMwh += appliedGen.pvRefGw[i] * pvRatio * 250.0;
+      wonMwh += appliedGen.windOnRefGw[i] * wonRatio * 250.0;
+      woffMwh += appliedGen.windOffRefGw[i] * woffRatio * 250.0;
+      bioHydroMwh += (appliedGen.bioOtherGw[i] + appliedGen.hydroGw[i]) * 250.0;
     }
 
     return {
@@ -338,7 +428,7 @@ export default function ScenarioStudioView({
         bio_hydro: bioHydroMwh / 1e6,
       },
     };
-  }, [draft, liveResult, costCatalog, genSeries, netzlastMwh]);
+  }, [liveSimulation, liveTask?.params, liveTask?.gen]);
 
   const generationCostRequestKey = draft
     ? JSON.stringify({
@@ -391,8 +481,8 @@ export default function ScenarioStudioView({
   const generationEconomics = currentGenerationCostState?.data ?? (!isDirty ? liveResult?.generation_economics : undefined);
 
   useEffect(() => {
-    if (activeRecord && Object.values(initialLoads).every(Boolean) && (currentGenerationCostState?.data || currentGenerationCostState?.error)) onReady?.();
-  }, [activeRecord, initialLoads, currentGenerationCostState?.data, currentGenerationCostState?.error, onReady]);
+    if (activeRecord && Object.values(initialLoads).every(Boolean)) onReady?.();
+  }, [activeRecord, initialLoads, onReady]);
 
   const updateCsvConsumptionStatus = useCallback((status: CsvStatus) => {
     setCsvConsumptionStatus((prev) =>
@@ -463,6 +553,7 @@ export default function ScenarioStudioView({
       });
       const info = await res.json();
       if (info.status === "ok") {
+        clearEngineResourceCache(engineUrl);
         setCostCatalog(await fetchStorageCostCatalog(engineUrl));
         setCsvNote("CSV aktualisiert: " + String(info.updated_in_raw || info.exported_to));
       } else {
@@ -562,6 +653,7 @@ export default function ScenarioStudioView({
         : null;
       const requestBody = {
         ...payload,
+        require_clean_data: strictDataQuality,
         ...(liveSim ? {
           studio_metrics: {
             total_demand_twh: liveSim.sim.totalDemandTwh,
@@ -583,7 +675,13 @@ export default function ScenarioStudioView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody),
       });
+      if (!res.ok) {
+        const errorBody = await res.json().catch(() => ({}));
+        throw new Error(typeof errorBody.detail === "string" ? errorBody.detail : "Speichern fehlgeschlagen: " + JSON.stringify(errorBody.detail ?? errorBody));
+      }
       const saved: ScenarioRecord = await res.json();
+      setRunAudit(saved.audit);
+      setAuditMessage("");
 
       const syncedResult: ScenarioResult = liveSim
         ? {
@@ -639,6 +737,10 @@ export default function ScenarioStudioView({
       setLiveResult(mergedSaved.result);
       setIsDirty(false);
       onScenarioSaved(mergedSaved);
+      const qualityResponse = await fetch(engineUrl + "/platform/data-quality");
+      if (qualityResponse.ok) setQualityReport(await qualityResponse.json());
+    } catch (error) {
+      setAuditMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setSaving(false);
     }
@@ -648,6 +750,14 @@ export default function ScenarioStudioView({
     if (draft.is_preset) return;
     await fetch(engineUrl + "/scenarios/" + draft.scenario_id, { method: "DELETE" });
     onScenarioDeleted(draft.scenario_id);
+  };
+
+  const exportRunReport = async (runId: string) => {
+    const response = await fetch(engineUrl + "/simulation-runs/" + encodeURIComponent(runId) + "/report");
+    if (!response.ok) throw new Error("Der Prüfbericht konnte nicht geladen werden.");
+    const report = await response.json();
+    setRunAudit({ run_id: report.run_id, provenance: report.provenance });
+    await saveJsonWithDialog("Simulations-Prüfbericht speichern", `Pruefbericht_${runId.slice(0, 8)}.json`, { ...report, quality: qualityReport }, "scenario-studio");
   };
 
   const r = liveResult;
@@ -692,13 +802,56 @@ export default function ScenarioStudioView({
           <button
             type="button"
             onClick={handleSave}
-            disabled={saving}
+            disabled={saving || liveTaskPending}
             style={{ ...BTN, border: "none", background: isDirty ? "#2563eb" : "#0f172a", color: "#fff" }}
           >
-            {saving ? "Simuliere …" : isDirty ? "▶ Simulieren & speichern" : "✓ Gespeichert"}
+            {saving ? "Simuliere …" : liveTaskPending ? "Berechne …" : isDirty ? "▶ Simulieren & speichern" : "✓ Gespeichert"}
           </button>
         </div>
       </div>
+
+      <div style={{ ...CARD, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, fontSize: 11.5 }}>
+        <strong>Datenprüfung</strong>
+        <span style={{ color: qualityReport?.ready ? "#15803d" : "#b45309" }}>
+          {qualityReport ? `${qualityReport.errors} kritische Befunde · ${qualityReport.warnings} Hinweise` : "Prüfung nicht verfügbar"}
+        </span>
+        <label style={{ display: "flex", alignItems: "center", gap: 5, color: "#334155" }}>
+          <input type="checkbox" checked={strictDataQuality} onChange={(event) => setStrictDataQuality(event.target.checked)} />
+          Bei kritischen Datenfehlern blockieren
+        </label>
+        <span role="status" aria-live="polite" style={{ minWidth: 130, color: "#64748b" }}>
+          {liveTaskPending ? "Live-Ergebnis wird aktualisiert …" : ""}
+        </span>
+        <button type="button" onClick={() => setShowHistory((value) => !value)} style={BTN}>
+          {showHistory ? "Versionsverlauf ausblenden" : `Versionsverlauf (${history.length})`}
+        </button>
+        {(runAudit ?? activeRecord?.audit) && (
+          <button type="button" style={BTN} onClick={() => void exportRunReport((runAudit ?? activeRecord?.audit)!.run_id)}>Prüfbericht exportieren</button>
+        )}
+        {(runAudit ?? activeRecord?.audit) && <details style={{ flexBasis: "100%", color: "#475569" }}>
+          <summary>Lauf {(runAudit ?? activeRecord?.audit)!.run_id.slice(0, 8)} · {(runAudit ?? activeRecord?.audit)!.provenance.source_files.length} Quellen · Modellannahmen</summary>
+          {(runAudit ?? activeRecord?.audit)!.provenance.assumptions.map((assumption) => <div key={assumption}>• {assumption}</div>)}
+          {(runAudit ?? activeRecord?.audit)!.provenance.source_files.map((source) => <div key={source.path}>{source.path} · SHA-256 {source.sha256}</div>)}
+        </details>}
+        {qualityReport?.checks.some((check) => check.severity !== "ok") && (
+          <details style={{ flexBasis: "100%", color: "#475569" }}>
+            <summary>Prüfbefunde anzeigen</summary>
+            {qualityReport.checks.filter((check) => check.severity !== "ok").map((check, index) => (
+              <div key={`${check.code ?? check.message}-${index}`}>{check.severity.toUpperCase()}: {check.file ? `${check.file} · ` : ""}{check.message}</div>
+            ))}
+          </details>
+        )}
+        {showHistory && <div style={{ flexBasis: "100%", borderTop: "1px solid #e2e8f0", paddingTop: 7 }}>
+          {history.length === 0 ? "Für dieses Szenario gibt es noch keinen gespeicherten Lauf." : history.map((version, index) => (
+            <div key={version.version_id} style={{ display: "flex", flexWrap: "wrap", gap: 8, padding: "3px 0", color: "#475569" }}>
+              <strong>Version {history.length - index}</strong><span>{version.created_at}</span><span>Lauf {version.run_id.slice(0, 8)}</span>
+              <button type="button" style={{ ...BTN, padding: "2px 6px" }} onClick={() => void exportRunReport(version.run_id)}>Bericht</button>
+              {index < history.length - 1 && <span>Änderungen zu vorheriger Version: {Object.keys(version.params).filter((key) => JSON.stringify(version.params[key as keyof ScenarioParams]) !== JSON.stringify(history[index + 1].params[key as keyof ScenarioParams])).join(", ") || "keine Parameteränderung"}</span>}
+            </div>
+          ))}
+        </div>}
+      </div>
+      {auditMessage && <div role="alert" style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", borderRadius: 7, padding: "6px 10px", fontSize: 11.5 }}>{auditMessage}</div>}
 
       {csvNote && (
         <div style={{ background: "#dcfce7", color: "#166534", padding: "4px 12px", borderRadius: 6, fontSize: 11.5, fontWeight: 600, flexShrink: 0 }}>
@@ -1060,8 +1213,11 @@ export default function ScenarioStudioView({
                 </div>
               </>
             )}
-            <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: 7, marginTop: 2 }}>
+          </div>
+
+          <div style={{ ...CARD, fontSize: 12, display: "grid", gap: 6, color: "#334155" }}>
               <strong style={{ display: "block", marginBottom: 5, color: "#0f172a" }}>Erzeugungskosten (CSV, annuitätisch)</strong>
+              <span style={{ fontSize: 11, color: "#64748b" }}>Quelle: {costRec.csvFile} · Zieljahr {cYear} · WACC {fmt1(wacc)} %</span>
               {generationEconomics?.available === false ? (
                 <div role="status" style={{ color: "#92400e", fontSize: 11.5 }}>{generationEconomics.message ?? "Erzeugungskostenparameter für dieses Zieljahr fehlen."}</div>
               ) : generationEconomics ? (
@@ -1094,7 +1250,6 @@ export default function ScenarioStudioView({
                 <strong>Gesamtsystem inkl. Erzeugung</strong>
                 <strong>{systemTotalBn === undefined ? "…" : fmt2(systemTotalBn) + " Mrd. €/a"}</strong>
               </div>
-            </div>
           </div>
         </div>
       </div>

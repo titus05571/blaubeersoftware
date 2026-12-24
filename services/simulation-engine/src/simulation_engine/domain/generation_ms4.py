@@ -1,3 +1,4 @@
+import math
 import numpy as np
 import polars as pl
 from simulation_engine.config import PROCESSED_DIR, RAW_DIR, raw_csv_paths
@@ -6,14 +7,6 @@ from simulation_engine.ingestion.raw_parquet import raw_parquet_path
 from simulation_engine.ingestion.smard_pipeline import run_smard_ingestion
 
 MS4_PARQUET_PATH = PROCESSED_DIR / "ms4_15min.parquet"
-
-HISTORICAL_CAPACITY_FALLBACK_MW: dict[int, dict[str, float]] = {
-    2016: {"pv": 39224.0, "wind_onshore": 41160.0, "wind_offshore": 3283.0, "biomass": 7052.0, "hydro": 5613.0, "other_ee": 450.0},
-    2017: {"pv": 40679.0, "wind_onshore": 45460.0, "wind_offshore": 4131.0, "biomass": 7227.0, "hydro": 5607.0, "other_ee": 450.0},
-    2018: {"pv": 42339.0, "wind_onshore": 50516.0, "wind_offshore": 5387.0, "biomass": 7544.0, "hydro": 5637.0, "other_ee": 450.0},
-    2019: {"pv": 45299.0, "wind_onshore": 52447.0, "wind_offshore": 6393.0, "biomass": 7752.0, "hydro": 5316.0, "other_ee": 450.0},
-    2025: {"pv": 86408.0, "wind_onshore": 63192.0, "wind_offshore": 9215.0, "biomass": 8766.0, "hydro": 5350.0, "other_ee": 446.0},
-}
 
 SCENARIO_META = [
     ("min_2030", "2030 — Min (Langsam)", 2030, "Min", "Min 2030 [MW]"),
@@ -41,15 +34,30 @@ def _parse_mw_value(val: object) -> float:
         return 0.0
 
 
-def load_installed_capacities() -> dict[int, dict[str, float]]:
-    capacities: dict[int, dict[str, float]] = {yr: dict(v) for yr, v in HISTORICAL_CAPACITY_FALLBACK_MW.items()}
-    if not RAW_DIR.exists():
-        return capacities
+def _parse_required_mw_value(val: object, *, source: str, year: int, column: str) -> float:
+    text = str(val or "").strip()
+    if not text or text in {"-", "–", "—"}:
+        raise ValueError(f"Leistungswert fehlt in {source}: Jahr {year}, Spalte '{column}'.")
+    normalized = text.replace(".", "").replace(",", ".") if "," in text else text
+    if "," not in text and text.count(".") >= 1 and len(text.split(".")[-1]) == 3:
+        normalized = text.replace(".", "")
+    try:
+        value = float(normalized)
+    except ValueError as exc:
+        raise ValueError(f"Ungueltiger Leistungswert '{text}' in {source}: Jahr {year}, Spalte '{column}'.") from exc
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"Ungueltiger Leistungswert '{text}' in {source}: Jahr {year}, Spalte '{column}'.")
+    return value
 
+
+def load_installed_capacities() -> dict[int, dict[str, float]]:
+    capacities: dict[int, dict[str, float]] = {}
     cap_files = [
         f for f in raw_csv_paths()
         if ("installiert" in f.name.lower() or "leistung" in f.name.lower()) and "studien" not in f.name.lower()
     ]
+    if not cap_files:
+        raise FileNotFoundError("Keine CSV-Datei mit installierter Leistung in workspace-data/01-raw gefunden.")
     for csv_path in cap_files:
         raw = pl.read_parquet(raw_parquet_path(csv_path))
         cols = {c.lstrip("\ufeff").strip(): c for c in raw.columns}
@@ -73,7 +81,7 @@ def load_installed_capacities() -> dict[int, dict[str, float]]:
         c_woff = match_col("Wind Offshore")
         c_won = match_col("Wind Onshore")
         c_pv = match_col("Photovoltaik")
-        c_other = match_col("Sonstige Erneuerbare", required=False)
+        c_other = match_col("Sonstige Erneuerbare")
 
         for row in raw.iter_rows(named=True):
             date_str = str(row[c_date] or "").strip()
@@ -81,13 +89,15 @@ def load_installed_capacities() -> dict[int, dict[str, float]]:
                 yr = int(date_str[6:10])
                 if 2016 <= yr <= 2025:
                     capacities[yr] = {
-                        "pv": _parse_mw_value(row[c_pv]),
-                        "wind_onshore": _parse_mw_value(row[c_won]),
-                        "wind_offshore": _parse_mw_value(row[c_woff]),
-                        "biomass": _parse_mw_value(row[c_bio]),
-                        "hydro": _parse_mw_value(row[c_hydro]),
-                        "other_ee": _parse_mw_value(row[c_other]) if c_other else 446.0,
+                        "pv": _parse_required_mw_value(row[c_pv], source=csv_path.name, year=yr, column=c_pv),
+                        "wind_onshore": _parse_required_mw_value(row[c_won], source=csv_path.name, year=yr, column=c_won),
+                        "wind_offshore": _parse_required_mw_value(row[c_woff], source=csv_path.name, year=yr, column=c_woff),
+                        "biomass": _parse_required_mw_value(row[c_bio], source=csv_path.name, year=yr, column=c_bio),
+                        "hydro": _parse_required_mw_value(row[c_hydro], source=csv_path.name, year=yr, column=c_hydro),
+                        "other_ee": _parse_required_mw_value(row[c_other], source=csv_path.name, year=yr, column=c_other),
                     }
+    if not capacities:
+        raise ValueError("Die CSV-Dateien zur installierten Leistung enthalten keine Datenjahre 2016–2025.")
     return capacities
 
 
@@ -123,11 +133,16 @@ def _load_constant_2025_annual_generation() -> dict[str, float] | None:
             continue
         annual_generation[key] = _parse_mw_value(row.get(energy_col))
 
-    return annual_generation or None
+    if not annual_generation:
+        return None
+    missing_technologies = {"biomass", "hydro", "other_ee"} - annual_generation.keys()
+    if missing_technologies:
+        missing_labels = ", ".join(sorted(missing_technologies))
+        raise ValueError(f"Referenzjahr 2025 fehlt fuer {missing_labels} in {matches[0].name}.")
+    return annual_generation
 
 
 def load_study_scenarios() -> list[dict]:
-    cap_2025 = load_installed_capacities().get(2025, HISTORICAL_CAPACITY_FALLBACK_MW[2025])
     csv_paths = raw_csv_paths()
     target_files = [f for f in csv_paths if f.name.lower().startswith("03_erzeugung_zielleistung")]
     row_map: dict[tuple[int, str], dict[str, float]] = {}
@@ -174,23 +189,31 @@ def load_study_scenarios() -> list[dict]:
             if key:
                 legacy_row_map[key] = values
 
-    return [
-        {
+    def required_target(year: int, variant: str, column: str, technology: str) -> float:
+        value = (
+            row_map.get((year, variant.lower()), {}).get(technology)
+            if target_files
+            else legacy_row_map.get(technology, {}).get(column)
+        )
+        if value is None:
+            raise ValueError(
+                f"Zielleistung fuer {technology} fehlt in der Erzeugungs-CSV: {year}, {variant}."
+            )
+        return value
+
+    scenarios = []
+    for sid, label, year, variant, col in SCENARIO_META:
+        scenarios.append({
             "scenario_id": sid,
             "name": label,
             "target_year": year,
             "variant": variant,
             "p_inst_neu_mw": {
-                "pv": row_map.get((year, variant.lower()), {}).get("pv", legacy_row_map.get("pv", {}).get(col, 0.0)),
-                "wind_onshore": row_map.get((year, variant.lower()), {}).get("wind_onshore", legacy_row_map.get("wind_onshore", {}).get(col, 0.0)),
-                "wind_offshore": row_map.get((year, variant.lower()), {}).get("wind_offshore", legacy_row_map.get("wind_offshore", {}).get(col, 0.0)),
-                "biomass": row_map.get((year, variant.lower()), {}).get("biomass", legacy_row_map.get("biomass", {}).get(col, cap_2025["biomass"])),
-                "hydro": row_map.get((year, variant.lower()), {}).get("hydro", legacy_row_map.get("hydro", {}).get(col, cap_2025["hydro"])),
-                "other_ee": row_map.get((year, variant.lower()), {}).get("other_ee", legacy_row_map.get("other_ee", {}).get(col, cap_2025["other_ee"])),
+                tech: required_target(year, variant, col, tech)
+                for tech in ("pv", "wind_onshore", "wind_offshore", "biomass", "hydro", "other_ee")
             },
-        }
-        for sid, label, year, variant, col in SCENARIO_META
-    ]
+        })
+    return scenarios
 
 
 def _resolve_scenario(scenario_id: str, scenarios: list[dict]) -> dict:
@@ -201,7 +224,10 @@ def _resolve_scenario(scenario_id: str, scenarios: list[dict]) -> dict:
 
     from simulation_engine.domain.scenario_simulator import list_all_scenarios
 
-    cap_2025 = load_installed_capacities().get(2025, HISTORICAL_CAPACITY_FALLBACK_MW[2025])
+    capacities = load_installed_capacities()
+    cap_2025 = capacities.get(2025)
+    if cap_2025 is None:
+        raise ValueError("Installierte Leistungen fuer 2025 fehlen in der SMARD-CSV.")
     for rec in list_all_scenarios():
         p = rec["params"]
         if p["scenario_id"] == scenario_id:
@@ -219,7 +245,7 @@ def _resolve_scenario(scenario_id: str, scenarios: list[dict]) -> dict:
                     "other_ee": cap_2025["other_ee"],
                 },
             }
-    return scenarios[1]
+    raise KeyError(f"Szenario '{scenario_id}' wurde in den CSV- und Szenariodaten nicht gefunden.")
 
 
 def get_complete_weather_years(capacities: dict[int, dict[str, float]]) -> list[int]:
@@ -316,12 +342,15 @@ def _compute_year_frame(
 
 def _context():
     caps = load_installed_capacities()
+    cap_2025 = caps.get(2025)
+    if cap_2025 is None:
+        raise ValueError("Installierte Leistungen fuer 2025 fehlen in der SMARD-CSV.")
     return (
         caps,
         load_study_scenarios(),
         get_complete_weather_years(caps),
         _load_constant_2025_annual_generation(),
-        caps.get(2025, HISTORICAL_CAPACITY_FALLBACK_MW[2025]),
+        cap_2025,
     )
 
 

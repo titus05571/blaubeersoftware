@@ -1,4 +1,5 @@
 import argparse
+from threading import Lock, Thread
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import polars as pl
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from simulation_engine.config import PROCESSED_DIR, RAW_DIR, SMARD_PARQUET_PATH
 from simulation_engine.database.db_manager import get_db, init_database
@@ -23,6 +24,7 @@ from simulation_engine.domain.generation_ms4 import (
 )
 from simulation_engine.domain.generation_costs_service import calculate_generation_economics
 from simulation_engine.domain.lineage_service import build_live_lineage_graph
+from simulation_engine.domain.transparency_service import build_data_quality_report, get_run_report, list_scenario_history
 from simulation_engine.domain.scenario_simulator import (
     ScenarioInput,
     delete_scenario_by_id,
@@ -41,6 +43,8 @@ from simulation_engine.ingestion.smard_pipeline import run_smard_ingestion
 
 REQUIRED_PARQUET_COLS = {"start_ms", "end_ms", "nuclear_filled", "generation_total_mwh", "consumption_mwh"}
 FALLBACK_INGESTION_MARKER = PROCESSED_DIR / "fallback-ingestion-v1"
+_STARTUP_STATE_LOCK = Lock()
+_STARTUP_STATE: dict[str, str] = {"status": "starting", "error": ""}
 
 # Parameter-/Kostentabellen des Arbeitspakets Erzeugungskosten sind KEINE Zeitreihen
 NON_TIMESERIES_PREFIXES = (
@@ -81,30 +85,63 @@ class GenerationEconomicsRequest(BaseModel):
     target_capacities_mw: dict[str, float]
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    cache_sync = ensure_raw_parquet_cache()
-    changed_sources = (*cache_sync.converted_sources, *cache_sync.removed_sources)
-    has_current_ingestion = FALLBACK_INGESTION_MARKER.exists()
-    should_ingest = (
-        any(_is_timeseries_source(path) for path in changed_sources)
-        or not _parquet_is_up_to_date()
-        or not has_current_ingestion
-    )
-    if should_ingest:
-        result = run_smard_ingestion(cache_sync)
-        if result.get("status") == "ok":
-            PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-            FALLBACK_INGESTION_MARKER.write_text("1", encoding="utf-8")
+def _initialize_engine() -> None:
+    try:
+        cache_sync = ensure_raw_parquet_cache()
+        changed_sources = (*cache_sync.converted_sources, *cache_sync.removed_sources)
+        has_current_ingestion = FALLBACK_INGESTION_MARKER.exists()
+        should_ingest = (
+            any(_is_timeseries_source(path) for path in changed_sources)
+            or not _parquet_is_up_to_date()
+            or not has_current_ingestion
+        )
+        if should_ingest:
+            result = run_smard_ingestion(cache_sync)
+            if result.get("status") == "ok":
+                PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+                FALLBACK_INGESTION_MARKER.write_text("1", encoding="utf-8")
+            else:
+                init_database()
         else:
             init_database()
-    else:
-        init_database()
-    ensure_default_scenarios()
+        ensure_default_scenarios()
+    except Exception as exc:
+        with _STARTUP_STATE_LOCK:
+            _STARTUP_STATE["status"] = "error"
+            _STARTUP_STATE["error"] = f"{type(exc).__name__}: {exc}"
+        return
+
+    with _STARTUP_STATE_LOCK:
+        _STARTUP_STATE["status"] = "ok"
+        _STARTUP_STATE["error"] = ""
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    with _STARTUP_STATE_LOCK:
+        _STARTUP_STATE["status"] = "starting"
+        _STARTUP_STATE["error"] = ""
+    startup_thread = Thread(target=_initialize_engine, name="blaubeer-engine-init", daemon=True)
+    startup_thread.start()
     yield
 
 
 app = FastAPI(title="Blaubeer Python Engine", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def reject_requests_while_starting(request, call_next):
+    if request.url.path != "/health":
+        with _STARTUP_STATE_LOCK:
+            state = _STARTUP_STATE["status"]
+            error = _STARTUP_STATE["error"]
+        if state != "ok":
+            detail = error or "Die lokale Engine initialisiert noch."
+            return JSONResponse(
+                status_code=503,
+                content={"detail": detail, "ready": False},
+            )
+    return await call_next(request)
 
 app.add_middleware(
     CORSMiddleware,
@@ -118,7 +155,15 @@ app.include_router(verbrauch_router)
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "smard_loaded": SMARD_PARQUET_PATH.exists()}
+    with _STARTUP_STATE_LOCK:
+        status = _STARTUP_STATE["status"]
+        error = _STARTUP_STATE["error"]
+    return {
+        "status": status,
+        "ready": status == "ok",
+        "error": error or None,
+        "smard_loaded": SMARD_PARQUET_PATH.exists(),
+    }
 
 
 @app.post("/ingest-smard")
@@ -280,7 +325,13 @@ def get_scenarios():
 @app.post("/scenarios/simulate")
 def post_simulate_scenario(payload: ScenarioInput):
     try:
+        if payload.require_clean_data:
+            quality = build_data_quality_report()
+            if not quality["ready"]:
+                raise HTTPException(status_code=409, detail={"message": "Datenpruefung hat kritische Befunde.", "quality": quality})
         return save_and_run_scenario(payload)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise _http_422(exc) from exc
 
@@ -307,6 +358,24 @@ def post_update_storage_csv(req: UpdateBatteryMixRequest):
 @app.get("/platform/lineage")
 def get_platform_lineage():
     return build_live_lineage_graph()
+
+
+@app.get("/platform/data-quality")
+def get_platform_data_quality():
+    return build_data_quality_report()
+
+
+@app.get("/scenarios/{scenario_id}/history")
+def get_scenario_history(scenario_id: str):
+    return {"versions": list_scenario_history(scenario_id)}
+
+
+@app.get("/simulation-runs/{run_id}/report")
+def get_simulation_run_report(run_id: str):
+    report = get_run_report(run_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Simulationslauf nicht gefunden.")
+    return report
 
 
 if __name__ == "__main__":

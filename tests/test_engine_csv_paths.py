@@ -34,16 +34,18 @@ class EngineCsvPathTests(unittest.TestCase):
     def test_study_targets_load_from_current_nested_csv(self) -> None:
         source = self.raw_dir / "Erzeugung" / "03_Erzeugung_Zielleistung.csv"
         source.parent.mkdir()
-        source.write_text(
-            "Zieljahr;Szenario;Technologie;Zielleistung_MW\n"
-            "2030;Max;Photovoltaik;215000\n"
-            "2030;Max;Wind Onshore;98000\n"
-            "2030;Max;Wind Offshore;28000\n"
-            "2030;Max;Biomasse;8766\n"
-            "2030;Max;Wasserkraft;5350\n"
-            "2030;Max;Sonstige EE;446\n",
-            encoding="utf-8",
-        )
+        technology_values = {
+            "pv": ("Photovoltaik", 215000),
+            "wind_onshore": ("Wind Onshore", 98000),
+            "wind_offshore": ("Wind Offshore", 28000),
+            "biomass": ("Biomasse", 8766),
+            "hydro": ("Wasserkraft", 5350),
+            "other_ee": ("Sonstige EE", 446),
+        }
+        rows = ["Zieljahr;Szenario;Technologie;Zielleistung_MW"]
+        for _scenario_id, _label, year, variant, _legacy_column in generation_ms4.SCENARIO_META:
+            rows.extend(f"{year};{variant};{label};{value}" for label, value in technology_values.values())
+        source.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
         with (
             patch("simulation_engine.config.RAW_DIR", self.raw_dir),
@@ -79,6 +81,24 @@ class EngineCsvPathTests(unittest.TestCase):
 
         self.assertEqual(capacities[2025]["pv"], 86408.0)
         self.assertEqual(capacities[2025]["wind_onshore"], 63192.0)
+        self.assertEqual(capacities[2025]["other_ee"], 446.0)
+        self.assertEqual(sorted(capacities), [2025])
+
+    def test_installed_capacities_require_other_renewables_csv_column(self) -> None:
+        smard_folder = self.raw_dir / "SMARD_Daten"
+        smard_folder.mkdir()
+        (smard_folder / "smard_installierte_leistung.csv").write_text(
+            "Datum von;Datum bis;Biomasse [MW];Wasserkraft [MW];Wind Offshore [MW];Wind Onshore [MW];Photovoltaik [MW]\n"
+            "01.01.2025;01.01.2026;8.700,00;5.350,00;9.215,00;63.192,00;86.408,00\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch("simulation_engine.config.RAW_DIR", self.raw_dir),
+            patch("simulation_engine.domain.generation_ms4.RAW_DIR", self.raw_dir),
+        ):
+            with self.assertRaisesRegex(KeyError, "Sonstige Erneuerbare"):
+                generation_ms4.load_installed_capacities()
 
     def test_generation_cost_csvs_load_from_nested_folder_and_parse_current_columns(self) -> None:
         folder = self.raw_dir / "Erzeugung"

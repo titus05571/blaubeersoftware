@@ -1,6 +1,7 @@
 import { Code, H2 } from "@blueprintjs/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import * as d3 from "d3";
+import { clearEngineResourceCache } from "../../shared/engineResourceCache";
 import {
   AGGREGATION_OPTIONS,
   FONT,
@@ -189,6 +190,7 @@ export default function SmardAnalysisView({
       if (info.status !== "ok") {
         setError(info.message || "SMARD-Import fehlgeschlagen.");
       } else {
+        clearEngineResourceCache(engineUrl);
         await fetchFromDuckDb();
       }
     } catch (cause) {

@@ -475,7 +475,7 @@ def build_live_lineage_graph() -> dict:
     module_nodes = [
         _module_node("mod_analyse", "Anteil EE (Ist-Analyse)", "Zeitreihen aus SMARD", 0, "analyse", ["SmardAnalysisView.tsx"], [smard_node]),
         _module_node("mod_scenario_studio", "Szenario-Studio", "Szenarioparameter · Kosten · Simulation", 1, "scenario-studio", ["ScenarioStudioView.tsx", "scenario_simulator.py", "generation_costs_service.py"], [raw_cache_node, smard_node, ms4_node]),
-        _module_node("mod_erzeugung", "Erzeugung (MS4 Skalierung)", "Aktueller Wetterjahresbestand 2016–2025", 2, "erzeugung", ["generation_ms4.py", "ErzeugungView.tsx"], [raw_cache_node, ms4_node], rows=ms4_rows),
+        _module_node("mod_erzeugung", "Erzeugung", "Aktueller Wetterjahresbestand 2016–2025", 2, "erzeugung", ["generation_ms4.py", "ErzeugungView.tsx"], [raw_cache_node, ms4_node], rows=ms4_rows),
         _module_node("mod_netzlast", "Netzlastmodell", "Gemessene Last und Verbrauchsprofile", 3, "netzlast", ["NetzlastView.tsx", "CsvNetzlastView.tsx"], [raw_cache_node, smard_node], rows=_csv_row_count(netzlast[0]) if netzlast else 0),
         {
             "id": "mod_dashboard",

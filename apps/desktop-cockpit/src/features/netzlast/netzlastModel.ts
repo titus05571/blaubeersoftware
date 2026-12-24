@@ -1,5 +1,6 @@
 import * as d3 from "d3";
 import { unpackBinaryFromDuckDb, type DbMetaResponse } from "../baseline-analysis/smardDataModel";
+import { getCachedEngineResource } from "../../shared/engineResourceCache";
 
 export type PresetKey =
   | "2025"
@@ -123,6 +124,10 @@ function buildDefaultPackages(min30: number, mittel30: number, max30: number, ms
 }
 
 export async function fetchNetzlastFromDuckDb(engineUrl: string): Promise<ParsedNetzlastData | null> {
+  return getCachedEngineResource(engineUrl, "netzlast-source", () => loadNetzlastFromDuckDb(engineUrl));
+}
+
+async function loadNetzlastFromDuckDb(engineUrl: string): Promise<ParsedNetzlastData | null> {
   let ms4List: { scenario_id: string; name: string; p_inst_neu_mw: Record<string, number> }[] = [];
   try {
     const ms4Res = await fetch(engineUrl + "/ms4/scenarios");

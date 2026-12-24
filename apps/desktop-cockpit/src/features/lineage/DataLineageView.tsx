@@ -2,6 +2,7 @@ import { Code, H2, H3 } from "@blueprintjs/core";
 import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent, type WheelEvent } from "react";
 import { FONT } from "../baseline-analysis/smardDataModel";
 import { fileNameFromPath, saveCanvasPngWithDialog, saveCsvWithDialog } from "../../shared/fileExport";
+import { clearEngineResourceCache } from "../../shared/engineResourceCache";
 import type { SavedExportRecord } from "../../shared/fileExport";
 import type { ModuleId } from "../../components/layout/Sidebar";
 
@@ -139,6 +140,7 @@ export default function DataLineageView({
     try {
       const response = await fetch(engineUrl + "/ingest-smard", { method: "POST" });
       if (!response.ok) throw new Error("Die Datenpipelines konnten nicht gestartet werden.");
+      clearEngineResourceCache(engineUrl);
       await loadGraph();
     } catch (cause) {
       setLoadError(cause instanceof Error ? cause.message : String(cause));

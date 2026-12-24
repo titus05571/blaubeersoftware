@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { includeMountedModule, INITIAL_MOUNTED_MODULES, PRELOAD_SEQUENCE } from "../src/components/layout/panel-lifecycle.mjs";
+import {
+  includeMountedModule,
+  INITIAL_MOUNTED_MODULES,
+  PRELOAD_DEFERRED_SEQUENCE,
+  PRELOAD_EAGER_SEQUENCE,
+  PRELOAD_SEQUENCE,
+} from "../src/components/layout/panel-lifecycle.mjs";
 
 test("startup mounts the dashboard immediately and prepares the first module", () => {
   assert.deepEqual(INITIAL_MOUNTED_MODULES, ["dashboard", "scenario-studio"]);
@@ -15,6 +21,12 @@ test("background preload covers every module view", () => {
     "netzlast-measured",
     "dunkelflaute",
   ]);
+});
+
+test("startup preloads the core views together and postpones expensive views", () => {
+  assert.deepEqual([...PRELOAD_EAGER_SEQUENCE, ...PRELOAD_DEFERRED_SEQUENCE], PRELOAD_SEQUENCE);
+  assert.deepEqual(PRELOAD_EAGER_SEQUENCE, ["scenario-studio", "analyse", "erzeugung", "netzlast-csv"]);
+  assert.deepEqual(PRELOAD_DEFERRED_SEQUENCE, ["netzlast-measured", "dunkelflaute"]);
 });
 
 test("opening another module mounts it once and keeps it warm", () => {

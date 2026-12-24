@@ -9,16 +9,15 @@ import {
   BATTERY_INIT_SOC_PCT,
   PHS_EXISTING_CAP_GWH,
   PHS_EXISTING_POWER_GW,
-  analyzeWeatherYearExtremes,
   buildParamsFromStudioScenario,
   fetchAvailableWeatherYearsAndRef,
   fetchRealNetzlastMwh,
   fetchRealWeatherYearSeries,
   fetchStorageCostCatalog,
-  runQuarterHourSimulation,
   type StorageCostCatalog,
   type WeatherYearSeries,
 } from "./dunkelflauteModel";
+import { useQuarterHourSimulation, useScenarioComparisons, useWeatherYearExtremes } from "./useSimulationTasks";
 
 type ViewTab = "rldc" | "timeseries" | "comparison";
 type Hover = { x: number; y: number; w: number; h: number };
@@ -36,6 +35,7 @@ const TAB: CSSProperties = { ...BTN, background: "#eff6ff", borderColor: "#93c5f
 
 export default function DunkelflauteView({
   engineUrl,
+  isActive = true,
   scenario,
   activeStudioScenario,
   scenarios = [],
@@ -43,6 +43,7 @@ export default function DunkelflauteView({
   onReady,
 }: {
   engineUrl: string;
+  isActive?: boolean;
   scenario?: ScenarioRecord;
   activeStudioScenario?: ScenarioRecord;
   scenarios?: ScenarioRecord[];
@@ -130,7 +131,7 @@ export default function DunkelflauteView({
 
   // Lädt alle übrigen Wetterjahre im Hintergrund sequenziell nach, sobald das erste Jahr steht
   useEffect(() => {
-    if (!refCaps || !hasGenSeries || validYears.length === 0) return;
+    if (!isActive || !refCaps || !hasGenSeries || validYears.length === 0) return;
     const missing = validYears.filter((y) => !weatherCacheRef.current[y]);
     if (missing.length === 0) {
       setScanProgress(null);
@@ -166,15 +167,12 @@ export default function DunkelflauteView({
     return () => {
       cancelled = true;
     };
-  }, [engineUrl, refCaps, validYears, hasGenSeries]);
+  }, [engineUrl, isActive, refCaps, validYears, hasGenSeries]);
 
   const params = useMemo(() => (catalog ? buildParamsFromStudioScenario(activeScen, catalog) : null), [activeScen, catalog]);
   const activeCostRec = catalog && params ? catalog.data[String(params.targetYear)] : null;
 
-  const sim = useMemo(
-    () => (genSeries && netzlastMwh && params && activeCostRec ? runQuarterHourSimulation(genSeries, netzlastMwh, params, activeCostRec) : null),
-    [genSeries, netzlastMwh, params, activeCostRec]
-  );
+  const sim = useQuarterHourSimulation(isActive ? genSeries : null, netzlastMwh, params, activeCostRec)?.result ?? null;
 
   const exportCsv = async () => {
     if (!sim || !genSeries) return;
@@ -227,15 +225,15 @@ export default function DunkelflauteView({
   };
 
   // Automatische 10-Jahres-Auswertung (Schlechtes, Mittleres, Optimales, Max. Reserveleistung, Max. Speicherkapazität)
-  const weatherExtremes = useMemo(() => {
-    if (!netzlastMwh || !params || !activeCostRec || validYears.length === 0) return null;
-    const loadedSeries = validYears.map((y) => weatherCache[y]).filter((s): s is WeatherYearSeries => Boolean(s));
-    return analyzeWeatherYearExtremes(loadedSeries, netzlastMwh, params, activeCostRec);
-  }, [validYears, weatherCache, netzlastMwh, params, activeCostRec]);
+  const loadedSeries = useMemo(
+    () => validYears.map((year) => weatherCache[year]).filter((series): series is WeatherYearSeries => Boolean(series)),
+    [validYears, weatherCache],
+  );
+  const weatherExtremes = useWeatherYearExtremes(isActive && weatherScanComplete, loadedSeries, netzlastMwh, params, activeCostRec);
 
   useEffect(() => {
-    if (errorMsg || (catalog && sim && weatherScanComplete && weatherExtremes)) onReady?.();
-  }, [errorMsg, catalog, sim, weatherScanComplete, weatherExtremes, onReady]);
+    if (errorMsg || (catalog && genSeries && netzlastMwh)) onReady?.();
+  }, [errorMsg, catalog, genSeries, netzlastMwh, onReady]);
 
   const rldc = useMemo(() => {
     if (!sim) return null;
@@ -245,15 +243,23 @@ export default function DunkelflauteView({
     };
   }, [sim]);
 
-  const allCompareList = useMemo(() => {
-    if (!genSeries || !netzlastMwh || !catalog) return [];
+  const compareInputs = useMemo(() => {
+    if (!catalog) return [];
     const list = scenarios.length > 0 ? scenarios : activeScen ? [activeScen] : [];
-    return list.slice(0, 10).map((s) => {
+    return list.slice(0, 10).flatMap((s) => {
       const sp = buildParamsFromStudioScenario(s, catalog);
       const cRec = catalog.data[String(sp.targetYear)];
-      return { sp, res: runQuarterHourSimulation(genSeries, netzlastMwh, sp, cRec) };
+      return cRec ? [{ id: sp.id, name: sp.name, params: sp, costRec: cRec }] : [];
     });
-  }, [genSeries, netzlastMwh, scenarios, activeScen, catalog]);
+  }, [scenarios, activeScen, catalog]);
+  const compareResults = useScenarioComparisons(isActive && tab === "comparison" ? compareInputs : [], isActive && tab === "comparison" ? genSeries : null, netzlastMwh);
+  const allCompareList = useMemo(() => {
+    const resultById = new Map(compareResults.map((item) => [item.id, item]));
+    return compareInputs.flatMap((input) => {
+      const result = resultById.get(input.id);
+      return result ? [{ sp: input.params, res: result.res }] : [];
+    });
+  }, [compareInputs, compareResults]);
 
   useEffect(() => {
     if (sim) {

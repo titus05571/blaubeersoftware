@@ -1,16 +1,43 @@
 import { H2, Icon } from "@blueprintjs/core";
-import { useCallback, useEffect, useState } from "react";
+import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import SmardAnalysisView from "../../features/baseline-analysis/SmardAnalysisView";
 import DunkelflauteView from "../../features/dunkelflaute/DunkelflauteView";
 import ErzeugungView from "../../features/erzeugung/ErzeugungView";
 import DataLineageView from "../../features/lineage/DataLineageView";
+import UnitTestView from "../../features/unit-tests/UnitTestView";
 import CsvNetzlastView from "../../features/netzlast/CsvNetzlastView";
 import NetzlastView from "../../features/netzlast/NetzlastView";
 import ScenarioStudioView, { type ScenarioRecord } from "../../features/scenario-studio/ScenarioStudioView";
 import Sidebar, { ANALYSIS_MODULES, type ModuleId } from "./Sidebar";
-import { includeMountedModule, INITIAL_MOUNTED_MODULES, PRELOAD_SEQUENCE, type PreloadStep } from "./panel-lifecycle.mjs";
+import { calculatePreloadProgress, includeMountedModule, INITIAL_MOUNTED_MODULES, PRELOAD_DEFERRED_SEQUENCE, PRELOAD_EAGER_SEQUENCE, PRELOAD_SEQUENCE, type PreloadStep } from "./panel-lifecycle.mjs";
 
 const SCENARIO_STORAGE_KEY = "blaubeer_active_scenario";
+
+class ModuleErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`Ansicht ${this.props.label} ist fehlgeschlagen:`, error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div role="alert" style={{ height: "100%", boxSizing: "border-box", overflow: "auto", padding: 24, background: "#fff7f7", color: "#7f1d1d" }}>
+          <h2 style={{ marginTop: 0 }}>Ansicht „{this.props.label}“ ist fehlgeschlagen</h2>
+          <p>Der Rest der Software bleibt verfügbar. Fehlerdetails:</p>
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{this.state.error.message}</pre>
+          <button type="button" onClick={() => this.setState({ error: null })}>Ansicht erneut laden</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const PRELOAD_STEP_MODULE: Record<PreloadStep, ModuleId> = {
   "scenario-studio": "scenario-studio",
@@ -51,12 +78,12 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
   const [mountedModules, setMountedModules] = useState<ModuleId[]>([...INITIAL_MOUNTED_MODULES]);
   const [scenarios, setScenarios] = useState<ScenarioRecord[]>([]);
   const [scenariosLoaded, setScenariosLoaded] = useState(false);
-  const [preloadIndex, setPreloadIndex] = useState(0);
   const [readyPreloadSteps, setReadyPreloadSteps] = useState<PreloadStep[]>([]);
   const [activeScenarioId, setActiveScenarioId] = useState<string>(() => readStorage(SCENARIO_STORAGE_KEY, "bmwk-2030"));
   const [netzlastViewMode, setNetzlastViewMode] = useState<"csv" | "measured">("csv");
   const [mountedNetzlastViews, setMountedNetzlastViews] = useState<Array<"csv" | "measured">>(["csv"]);
   const [lineagePopupModule, setLineagePopupModule] = useState<ModuleId | null>(null);
+  const [unitTestPopupModule, setUnitTestPopupModule] = useState<ModuleId | null>(null);
 
   const reloadScenarios = useCallback(async () => {
     if (!engineUrl) return;
@@ -77,29 +104,36 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
   useEffect(() => writeStorage(SCENARIO_STORAGE_KEY, activeScenarioId), [activeScenarioId]);
 
   useEffect(() => {
-    if (!lineagePopupModule) return;
+    if (!lineagePopupModule && !unitTestPopupModule) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setLineagePopupModule(null);
+      if (event.key === "Escape") {
+        setLineagePopupModule(null);
+        setUnitTestPopupModule(null);
+      }
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [lineagePopupModule]);
+  }, [lineagePopupModule, unitTestPopupModule]);
 
   useEffect(() => {
     if (!engineUrl || !scenariosLoaded) return;
-    const step = PRELOAD_SEQUENCE[preloadIndex];
-    if (!step) return;
 
-    setMountedModules((mounted) => includeMountedModule(mounted, PRELOAD_STEP_MODULE[step]));
-    if (step === "netzlast-csv") setMountedNetzlastViews((mounted) => includeMountedModule(mounted, "csv"));
-    if (step === "netzlast-measured") setMountedNetzlastViews((mounted) => includeMountedModule(mounted, "measured"));
-  }, [engineUrl, preloadIndex, scenariosLoaded]);
+    setMountedModules((mounted) => PRELOAD_EAGER_SEQUENCE.reduce(
+      (next, step) => includeMountedModule(next, PRELOAD_STEP_MODULE[step]),
+      mounted,
+    ));
+  }, [engineUrl, scenariosLoaded]);
 
+  const eagerPreloadReady = PRELOAD_EAGER_SEQUENCE.every((step) => readyPreloadSteps.includes(step));
   useEffect(() => {
-    const step = PRELOAD_SEQUENCE[preloadIndex];
-    if (!step || !readyPreloadSteps.includes(step)) return;
-    setPreloadIndex((current) => (current === preloadIndex ? current + 1 : current));
-  }, [preloadIndex, readyPreloadSteps]);
+    if (!engineUrl || !scenariosLoaded || !eagerPreloadReady) return;
+
+    setMountedModules((mounted) => PRELOAD_DEFERRED_SEQUENCE.reduce(
+      (next, step) => includeMountedModule(next, PRELOAD_STEP_MODULE[step]),
+      mounted,
+    ));
+    setMountedNetzlastViews((mounted) => includeMountedModule(mounted, "measured"));
+  }, [engineUrl, scenariosLoaded, eagerPreloadReady]);
 
   const markPreloadStepReady = useCallback((step: PreloadStep) => {
     setReadyPreloadSteps((ready) => includeMountedModule(ready, step));
@@ -154,14 +188,17 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
 
   const renderModule = (moduleId: ModuleId) => {
     if (moduleId === "dashboard") {
-      const progress = (readyPreloadSteps.length / PRELOAD_SEQUENCE.length) * 100;
-      const currentStep = PRELOAD_SEQUENCE[preloadIndex];
+      const progress = calculatePreloadProgress(readyPreloadSteps.length, PRELOAD_SEQUENCE.length);
+      const remainingSteps = PRELOAD_SEQUENCE.filter((step) => !readyPreloadSteps.includes(step));
+      const deferredNotStarted = !eagerPreloadReady;
       const status = !engineUrl
         ? "Verbinde mit der lokalen Engine …"
         : !scenariosLoaded
           ? "Lade Szenarien …"
-          : currentStep
-            ? `Lade ${PRELOAD_STEP_LABEL[currentStep]} im Hintergrund …`
+          : remainingSteps.length > 0
+            ? deferredNotStarted
+              ? "Bereite die Startansichten parallel vor …"
+              : `Bereite ${remainingSteps.length} Ansichten im Hintergrund vor …`
             : "Alle Ansichten sind vorbereitet. Der Wechsel zwischen Modulen geht jetzt ohne erneutes Laden.";
       return (
         <div style={{ height: "100%", overflow: "auto", padding: 28, color: "#0f172a", background: "#f8fafc" }}>
@@ -187,7 +224,8 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 9, marginTop: 20 }}>
               {PRELOAD_SEQUENCE.map((step) => {
                 const ready = readyPreloadSteps.includes(step);
-                const active = step === currentStep && !ready;
+                const deferred = (PRELOAD_DEFERRED_SEQUENCE as readonly PreloadStep[]).includes(step);
+                const active = !ready && scenariosLoaded && Boolean(engineUrl) && (!deferred || eagerPreloadReady);
                 return (
                   <div key={step} style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 10px", borderRadius: 8, border: `1px solid ${ready ? "#bbf7d0" : active ? "#bfdbfe" : "#e2e8f0"}`, background: ready ? "#f0fdf4" : active ? "#eff6ff" : "#f8fafc", color: ready ? "#166534" : "#475569", fontSize: 12 }}>
                     <span aria-hidden="true">{ready ? "✓" : active ? "◌" : "○"}</span>
@@ -233,12 +271,13 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
       );
     }
     if (moduleId === "dunkelflaute") {
-      return <DunkelflauteView engineUrl={engineUrl} scenario={activeScenario} scenarios={scenarios} onEditInStudio={goToStudio} onReady={onDunkelflauteReady} />;
+      return <DunkelflauteView engineUrl={engineUrl} isActive={activeModule === moduleId} scenario={activeScenario} scenarios={scenarios} onEditInStudio={goToStudio} onReady={onDunkelflauteReady} />;
     }
     if (moduleId === "scenario-studio") {
       return (
         <ScenarioStudioView
           engineUrl={engineUrl}
+          isActive={activeModule === moduleId}
           scenarios={scenarios}
           activeScenarioId={activeScenario ? activeScenario.params.scenario_id : activeScenarioId}
           onSelectScenario={setActiveScenarioId}
@@ -279,7 +318,17 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
               >
                 {mountedModules.includes(moduleId) ? (
                   <div style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}>
-                    <div style={{ height: 38, flexShrink: 0, display: "flex", justifyContent: "flex-end", alignItems: "center", padding: "0 16px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                    <div style={{ height: 38, flexShrink: 0, display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 7, padding: "0 16px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                      <button
+                        type="button"
+                        onClick={() => setUnitTestPopupModule(moduleId)}
+                        aria-label={`Unit Tests für ${moduleId === "dashboard" ? "Dashboard" : allModules.find((module) => module.id === moduleId)?.label ?? "Modul"} öffnen`}
+                        title="Unit Tests für dieses Modul anzeigen"
+                        style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 9px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff", color: "#334155", fontSize: 11.5, fontWeight: 650, cursor: "pointer" }}
+                      >
+                        <Icon icon="play" size={13} />
+                        Unit Test
+                      </button>
                       <button
                         type="button"
                         onClick={() => setLineagePopupModule(moduleId)}
@@ -291,7 +340,9 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
                         Datenherkunft
                       </button>
                     </div>
-                    <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>{renderModule(moduleId)}</div>
+                    <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+                      <ModuleErrorBoundary label={moduleId}>{renderModule(moduleId)}</ModuleErrorBoundary>
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -338,6 +389,45 @@ export default function AppShell({ engineUrl }: { engineUrl: string }) {
               ) : (
                 <div role="status" style={{ padding: 24, color: "#475569" }}>Verbinde mit der lokalen Engine, um die Datenherkunft zu laden …</div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {unitTestPopupModule && (
+        <div
+          onClick={() => setUnitTestPopupModule(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, background: "rgba(15, 23, 42, .58)" }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Unit Tests: ${unitTestPopupModule === "dashboard" ? "Dashboard" : allModules.find((module) => module.id === unitTestPopupModule)?.label ?? "Modul"}`}
+            onClick={(event) => event.stopPropagation()}
+            style={{ width: "min(760px, 96vw)", height: "min(690px, 88vh)", minHeight: 360, display: "flex", flexDirection: "column", overflow: "hidden", borderRadius: 12, background: "#fff", boxShadow: "0 24px 80px rgba(15, 23, 42, .35)" }}
+          >
+            <div style={{ minHeight: 48, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "8px 14px 8px 18px", borderBottom: "1px solid #e2e8f0" }}>
+              <strong style={{ color: "#0f172a", fontSize: 14 }}>
+                Unit Test · {unitTestPopupModule === "dashboard" ? "Dashboard" : allModules.find((module) => module.id === unitTestPopupModule)?.label ?? "Modul"}
+              </strong>
+              <button
+                type="button"
+                onClick={() => setUnitTestPopupModule(null)}
+                aria-label="Unit Tests schließen"
+                title="Schließen (Esc)"
+                style={{ width: 30, height: 30, border: "1px solid #cbd5e1", borderRadius: 6, background: "#fff", color: "#334155", fontSize: 19, lineHeight: 1, cursor: "pointer" }}
+              >
+                ×
+              </button>
+            </div>
+            <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+              <UnitTestView
+                moduleId={unitTestPopupModule}
+                engineUrl={engineUrl}
+                onOpenLineage={(moduleId) => {
+                  setUnitTestPopupModule(null);
+                  setLineagePopupModule(moduleId);
+                }}
+              />
             </div>
           </div>
         </div>
